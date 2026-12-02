@@ -10,9 +10,11 @@ Allen Bulleigh
 The purpose of this software is to allow a user to create a reminder, tell user what they might need to complete said task, and provide instructions
 
 ## Architecture
-Java/Springboot backend
-Swift frontend
+Java/Springboot backend (`User/`): accounts, saved tutorials, AI tutorials on a self-hosted GPU model with web search
+Swift frontend (`reminderapp-ios/`)
 Supabase db
+
+Backend docs: [docs/server/README.md](docs/server/README.md) (setup, [API](docs/server/API.md), [security](docs/server/SECURITY.md), [AI design](docs/server/AI.md), [iOS integration](docs/server/IOS_INTEGRATION.md))
 
 ## Software Features
 

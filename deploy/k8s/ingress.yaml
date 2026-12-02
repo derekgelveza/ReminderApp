@@ -1,0 +1,21 @@
+# Public entry through Traefik. Point a Cloudflare Tunnel public hostname at Traefik
+# for this host. Replace api.example.com with your real hostname.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: reminder-api
+  namespace: reminder-app
+  annotations:
+    traefik.ingress.kubernetes.io/router.entrypoints: web,websecure
+spec:
+  rules:
+    - host: api.example.com
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: reminder-api
+                port:
+                  name: http
