@@ -10,6 +10,7 @@ import com.derekgelvez.user.service.AuthenticationService;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
+//authentication
 @RequestMapping("/auth")
 @RestController
 public class AuthController {
