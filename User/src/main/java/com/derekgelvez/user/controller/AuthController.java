@@ -22,7 +22,7 @@ public class AuthController {
     @PostMapping("/signup")
     public ResponseEntity<MessageResponse> register(@RequestBody RegisterUserDto registerUserDto) {
         authenticationService.signup(registerUserDto);
-        return ResponseEntity.ok(new MessageResponse("Verification email sent"));
+        return ResponseEntity.ok(new MessageResponse("Check your email for a verification code"));
     }
 
     @PostMapping("/login")
@@ -41,6 +41,6 @@ public class AuthController {
             @RequestBody ResendVerificationDto request
     ) {
         authenticationService.resendVerificationCode(request.getEmail());
-        return ResponseEntity.ok(new MessageResponse("Verification code sent"));
+        return ResponseEntity.ok(new MessageResponse("If that account needs verifying, a new code was sent"));
     }
 }

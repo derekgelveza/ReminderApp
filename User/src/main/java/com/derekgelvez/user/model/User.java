@@ -35,6 +35,14 @@ public class User implements UserDetails {
     private LocalDateTime verificationCodeExpiresAt;
     private boolean enabled;
 
+    // Brute-force protection. The column defaults let ddl-auto=update add these to existing rows.
+    @Column(name = "failed_login_attempts", columnDefinition = "integer default 0 not null")
+    private int failedLoginAttempts;
+    @Column(name = "locked_until")
+    private LocalDateTime lockedUntil;
+    @Column(name = "verification_attempts", columnDefinition = "integer default 0 not null")
+    private int verificationAttempts;
+
     //constructor for creating an unverified user
     public User(String username, String email, String password) {
         this.username = username;
