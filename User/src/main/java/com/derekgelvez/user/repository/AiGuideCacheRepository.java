@@ -9,7 +9,8 @@ import org.springframework.data.repository.query.Param;
 import java.time.Instant;
 
 public interface AiGuideCacheRepository extends JpaRepository<AiGuideCache, String> {
+    /** YouTube API data may be kept 30 days: drop stale video lists, keep the guide text. */
     @Modifying
-    @Query(value = "DELETE FROM app.ai_guide_cache WHERE expires_at < :now", nativeQuery = true)
-    int purgeExpired(@Param("now") Instant now);
+    @Query(value = "UPDATE app.ai_guide_cache SET videos = '' WHERE expires_at < :now AND videos <> ''", nativeQuery = true)
+    int clearExpiredVideos(@Param("now") Instant now);
 }

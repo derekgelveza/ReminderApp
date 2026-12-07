@@ -25,6 +25,25 @@ What a successful prompt injection (from a task title or a malicious web page) c
 - It can't see other users' data. The model gets one task and public web text, nothing else.
 - Worst case: an odd but plain-text, link-free guide for the attacker's own task.
 
+## Requests never wait for the GPU
+
+`POST /api/tutorials/{taskId}/generate`, and a new task arriving by sync, run `GuideService.quick()` inline:
+
+- the keyword pre-filter, which returns a fixed card;
+- or a **tutorial library** hit, which is saved `ready` at once.
+
+Otherwise a `pending` row is saved and the job joins the generation queue (`TutorialService`: 2 worker threads, 100 queued, the GPU slot still limits generation to one at a time). The phone polls `GET` or picks it up on its next sync.
+
+A job's result is dropped if the task was deleted or renamed while it ran. Jobs lost to a restart are marked `failed` (`INTERRUPTED`) within 10 minutes, so the phone can ask again.
+
+## The tutorial library
+
+`app.ai_guide_cache` holds every validated guide ever generated, keyed by (normalized title, category, mode). It is permanent: the server has all the tutorials, while each phone downloads only the ones for its own tasks. Only the YouTube video list expires: after 30 days (YouTube API rules) it is cleared by the hourly job and fetched again the next time the guide is used. Library hits are free and don't count toward the daily quota.
+
+## Keeping the model loaded
+
+`ModelKeepWarm` loads the model into GPU memory at startup and every 20 minutes (`keep_alive` 30 m). A new task's guide therefore starts generating immediately instead of first waiting ~10–30 s for the model to load from disk.
+
 ## Pipeline (`GuideService` → `LocalGuideGenerator`)
 
 | # | Step | On failure |
@@ -32,14 +51,14 @@ What a successful prompt injection (from a task title or a malicious web page) c
 | 1 | Signed in, AI consent recorded, 5/min burst limit | 401 / 403 / 429 |
 | 2 | `InputSanitizer`: NFKC, strip control/zero-width/bidi chars, reject URLs, emails, markup | 400 `INVALID_INPUT` |
 | 3 | `ScopePrefilter`: high-risk and injection/harmful keyword lists | Fixed card, no model call |
-| 4 | Exact-match cache (doesn't count toward quota) | Serve cached guide |
-| 5 | GPU slot (`AI_MAX_CONCURRENT`, default 1; waits up to 20 s) | 503 `AI_BUSY`, nothing charged |
+| 4 | Tutorial library exact match (free) | Saved `ready` immediately |
+| 5 | Queued; GPU slot (`AI_MAX_CONCURRENT`, default 1; a job waits up to 5 min) | `failed` / `AI_BUSY` |
 | 6 | Per-user daily quota, then global daily cap (atomic SQL) | 429 `AI_DAILY_LIMIT` / fallback guide |
 | 7a | **Research**: tool loop, max 4 rounds, 3 searches, 2 page reads, 9,000 chars of notes, stops starting rounds after 35 s | Continue without research |
 | 7b | **Answer**: fresh conversation, no tools, task + research in `<research>` marked as untrusted data, Ollama `format` = guide JSON schema | Fallback guide |
 | 8 | `MiniJson` strict parse + `GuideOutputValidator` (scope enum, ≥ 2 steps, length/count caps, drops URLs/emails/phones/markup, safety note always present) | Fallback guide |
 | 9 | Videos: YouTube Data API if `YOUTUBE_API_KEY` is set, else SearXNG video search, keeping only `youtube.com`/`youtu.be` results with a valid 11-char ID | YouTube search link |
-| 10 | Cache validated result for 30 days | |
+| 10 | Add the result to the tutorial library; the user's tutorial turns `ready` | |
 
 The fallback guide is never cached, so a transient outage doesn't stick.
 

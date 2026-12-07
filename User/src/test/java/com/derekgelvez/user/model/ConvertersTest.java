@@ -22,4 +22,12 @@ class ConvertersTest {
         assertEquals(1, out.size());
         assertEquals("https://www.youtube.com/watch?v=dQw4w9WgXcQ", out.get(0).url());
     }
+
+    @Test
+    void intListRoundTripsAndSkipsJunk() {
+        IntListConverter c = new IntListConverter();
+        assertEquals(List.of(10080, 0, -1), c.convertToEntityAttribute(c.convertToDatabaseColumn(List.of(10080, 0, -1))));
+        assertEquals(List.of(5), c.convertToEntityAttribute("5,abc,"));
+        assertEquals(List.of(), c.convertToEntityAttribute(""));
+    }
 }

@@ -12,9 +12,11 @@ import java.time.Instant;
 import java.util.List;
 
 /**
- * Cache of model output keyed by a hash of (normalized title, category, completion mode).
- * Only exact matches are served, so a user only ever receives a guide for text they typed
- * themselves. Entries expire (default 30 days) to respect YouTube API data-retention rules.
+ * The tutorial library: every validated guide ever generated, keyed by a hash of
+ * (normalized title, category, completion mode). The server keeps all of them; each phone
+ * only downloads the ones for its own tasks. Only exact matches are served, so a user only
+ * ever receives a guide for text they typed themselves. Guide text is permanent; the video
+ * list is cleared after 30 days (YouTube API retention) and re-fetched on next use.
  */
 @Entity
 @Table(name = "ai_guide_cache")
@@ -49,8 +51,15 @@ public class AiGuideCache {
     @Column(name = "video_search_query", length = 100)
     private String videoSearchQuery;
 
+    /** When the video list goes stale (YouTube API data may be kept 30 days). Guide text never expires. */
     @Column(name = "expires_at", nullable = false)
     private Instant expiresAt;
+
+    @Column(name = "created_at", nullable = false, updatable = false)
+    private Instant createdAt = Instant.now();
+
+    @Column(name = "hit_count", nullable = false)
+    private int hitCount;
 
     protected AiGuideCache() {
     }
@@ -78,4 +87,14 @@ public class AiGuideCache {
     public List<VideoLink> getVideos() { return videos; }
     public String getVideoSearchQuery() { return videoSearchQuery; }
     public Instant getExpiresAt() { return expiresAt; }
+    public int getHitCount() { return hitCount; }
+
+    public void recordHit() {
+        hitCount++;
+    }
+
+    public void refreshVideos(List<VideoLink> fresh, Instant newExpiry) {
+        this.videos = fresh;
+        this.expiresAt = newExpiry;
+    }
 }

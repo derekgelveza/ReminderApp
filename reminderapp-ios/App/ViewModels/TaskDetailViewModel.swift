@@ -12,7 +12,8 @@ final class TaskDetailViewModel {
     private let videoService: VideoRecommendationService
     private let smartReminderService: SmartReminderService
 
-    init(aiService: AIStepsService = MockAIStepsService(), videoService: VideoRecommendationService = MockVideoRecommendationService(), smartReminderService: SmartReminderService = MockSmartReminderService()) { self.aiService = aiService; self.videoService = videoService; self.smartReminderService = smartReminderService }
+    // Live services use the phone's saved tutorial or the server, and fall back to the built-in mock guide offline.
+    init(aiService: AIStepsService = LiveAIStepsService(), videoService: VideoRecommendationService = LiveVideoRecommendationService(), smartReminderService: SmartReminderService = MockSmartReminderService()) { self.aiService = aiService; self.videoService = videoService; self.smartReminderService = smartReminderService }
 
     func load(for task: TaskItem) async {
         isLoading = true; errorMessage = nil

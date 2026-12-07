@@ -18,14 +18,18 @@ import java.util.List;
 import java.util.UUID;
 
 /**
- * A saved tutorial for one reminder/task. Reminders themselves live on the device
- * (SwiftData); the server stores only the tutorial, keyed by (owner, client task UUID).
+ * A user's tutorial for one of their tasks, keyed by (owner, the phone's task UUID). The
+ * text comes from the shared tutorial library (AiGuideCache) or the user's own edits; the
+ * phone downloads it and keeps its own copy.
  * Every query filters by owner, so one user can never read or overwrite another's rows.
  */
 @Entity
 @Table(name = "tutorials")
 public class Tutorial {
     public enum Source { AI, USER }
+
+    /** PENDING while the GPU generates it, READY when it can be shown, FAILED with a failureCode. */
+    public enum Status { PENDING, READY, FAILED }
 
     @Id
     @GeneratedValue(strategy = GenerationType.UUID)
@@ -40,7 +44,7 @@ public class Tutorial {
     @Column(name = "task_title", nullable = false, length = 100)
     private String taskTitle;
 
-    @Column(name = "category_id", nullable = false, length = 20)
+    @Column(name = "category_id", nullable = false, length = 60)
     private String categoryId;
 
     @Enumerated(EnumType.STRING)
@@ -51,8 +55,15 @@ public class Tutorial {
     @Column(nullable = false, length = 10)
     private Source source;
 
+    @Enumerated(EnumType.STRING)
+    @Column(nullable = false, length = 10)
+    private Status status = Status.READY;
+
+    @Column(name = "failure_code", length = 30)
+    private String failureCode;
+
     @Column(nullable = false, length = 300)
-    private String summary;
+    private String summary = "";
 
     @Convert(converter = StringListConverter.class)
     @Column(nullable = false)
@@ -109,6 +120,10 @@ public class Tutorial {
     public void setScope(GuideScope scope) { this.scope = scope; }
     public Source getSource() { return source; }
     public void setSource(Source source) { this.source = source; }
+    public Status getStatus() { return status; }
+    public void setStatus(Status status) { this.status = status; }
+    public String getFailureCode() { return failureCode; }
+    public void setFailureCode(String failureCode) { this.failureCode = failureCode; }
     public String getSummary() { return summary; }
     public void setSummary(String summary) { this.summary = summary; }
     public List<String> getSteps() { return steps; }

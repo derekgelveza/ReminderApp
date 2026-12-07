@@ -41,6 +41,10 @@ struct TutorialVideoDTO: Decodable {
 
 struct TutorialDTO: Decodable {
     let taskId: String
+    /// "pending" (the server is generating it), "ready" or "failed"
+    let status: String
+    /// Set when status is "failed": AI_DAILY_LIMIT, AI_BUSY, AI_UNAVAILABLE, INTERRUPTED, ERROR
+    let failureCode: String?
     let taskTitle: String
     let categoryId: String
     /// "in_scope", "high_risk" or "out_of_scope"
@@ -75,6 +79,61 @@ struct ConsentBody: Encodable { let consent: Bool }
 struct ReportBody: Encodable { let reason: String }
 struct EmptyBody: Encodable {}
 
+struct AIStatusDTO: Decodable {
+    let available: Bool
+    let queued: Int
+}
+
+// MARK: Sync (POST /api/sync)
+
+/// Mirrors TaskItem. Dates are ISO-8601 strings.
+struct SyncTaskDTO: Codable {
+    let id: UUID
+    let title: String
+    let categoryId: String
+    let dueDate: String
+    let reminderOffsetsMinutes: [Int]
+    let prepItems: [String]
+    let completionMode: String
+    let recurrence: String
+    let priority: String
+    let prepReminderEnabled: Bool
+    let alarmEnabled: Bool
+    let liveActivityEnabled: Bool
+    let completed: Bool
+    let createdAt: String?
+    let updatedAt: String
+}
+
+struct SyncCategoryDTO: Codable {
+    let id: String
+    let name: String
+    let updatedAt: String
+}
+
+struct SyncRequestBody: Encodable {
+    let cursor: String?
+    let tasks: [SyncTaskDTO]
+    let deletedTaskIds: [UUID]
+    let categories: [SyncCategoryDTO]
+    let deletedCategoryIds: [String]
+}
+
+struct SyncTutorialState: Decodable {
+    let taskId: String
+    let status: String
+    let updatedAt: String?
+}
+
+struct SyncResponseDTO: Decodable {
+    let cursor: String
+    let tasks: [SyncTaskDTO]
+    let deletedTaskIds: [UUID]
+    let categories: [SyncCategoryDTO]
+    let deletedCategoryIds: [String]
+    let tutorials: [SyncTutorialState]
+}
+
 struct GenerateTutorialBody: Encodable {
     let title: String
     let categoryId: String
@@ -82,7 +141,7 @@ struct GenerateTutorialBody: Encodable {
     let completionMode: String
 
     init(task: TaskSnapshot) {
-        title = String(task.title.prefix(100))
+        title = String(task.title.trimmingCharacters(in: .whitespacesAndNewlines).prefix(100))
         categoryId = task.categoryID
         prepItems = Array(task.prepItems.prefix(20)).map { String($0.prefix(60)) }
         completionMode = task.completionMode.rawValue

@@ -55,6 +55,11 @@ Starting point: the original `User` module (commit `ef97e70`).
 | Key theft | No AI key exists; the optional YouTube key lives only in the server's environment, never in the app, repo, logs or responses |
 | GPU exhaustion | 20/user/day, 500/day globally, cache, `num_predict` cap, research time budget, one generation at a time |
 | Separator injection in stored lists | Control characters stripped from every stored string before joining |
+| Sync: overwriting another user's reminders with a guessed task UUID | Rows keyed by (user_id, task_id); every sync query is filtered by the token's user id |
+| Sync: storage abuse | 300 tasks/call, 2,000 reminders and 100 categories per account, field length caps, 512 KB body cap on `/api/sync` only, 60 syncs/minute |
+| Sync: a device with a wrong clock always "wins" | Edit times more than 5 min in the future are clamped to now |
+| Tutorial queue flooding | 10 requests/min per user, daily quota checked before queueing, 100-job queue cap (`AI_BUSY` beyond), duplicate pending requests collapsed |
+| Shared phone: the next user inherits the previous user's reminders | Sign-out offers to remove the account's reminders and tutorials from the phone |
 
 ## Deployment hardening
 

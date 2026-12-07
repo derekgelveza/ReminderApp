@@ -52,6 +52,54 @@ public class LocalModelClient {
         return config.configured();
     }
 
+    private volatile Boolean lastReachable;
+    private volatile long lastCheckMillis;
+
+    /** Whether Ollama answers and has the model, cached for 30 s. Never throws. */
+    public boolean reachable() {
+        if (!available()) {
+            return false;
+        }
+        long now = System.currentTimeMillis();
+        if (lastReachable != null && now - lastCheckMillis < 30_000) {
+            return lastReachable;
+        }
+        boolean ok;
+        try {
+            TagsResponse tags = http.get().uri(base() + "/api/tags").retrieve().body(TagsResponse.class);
+            ok = tags != null && tags.models() != null
+                    && tags.models().stream().anyMatch(m -> m.name() != null && (m.name().equals(config.model())
+                    || m.name().equals(config.model() + ":latest")));
+        } catch (RestClientException e) {
+            ok = false;
+        }
+        lastReachable = ok;
+        lastCheckMillis = now;
+        return ok;
+    }
+
+    /**
+     * Loads the model into GPU memory (an empty /api/generate call) so the first real request
+     * doesn't pay the load time. Called at startup and every 20 minutes; keep_alive holds it 30.
+     */
+    public void warmUp() {
+        if (!available()) {
+            return;
+        }
+        try {
+            http.post().uri(base() + "/api/generate").contentType(MediaType.APPLICATION_JSON)
+                    .body(Map.of("model", config.model(), "keep_alive", "30m"))
+                    .retrieve().toBodilessEntity();
+            log.info("model warm model={}", config.model());
+        } catch (RestClientException e) {
+            log.warn("model warm-up failed: {}", e.getClass().getSimpleName());
+        }
+    }
+
+    private String base() {
+        return config.baseUrl().replaceAll("/+$", "");
+    }
+
     /**
      * @param tools  Ollama tool definitions, or null for none
      * @param format JSON schema the answer must match, or null for free text
@@ -81,7 +129,7 @@ public class LocalModelClient {
         }
         try {
             ChatResponse response = http.post()
-                    .uri(config.baseUrl().replaceAll("/+$", "") + "/api/chat")
+                    .uri(base() + "/api/chat")
                     .contentType(MediaType.APPLICATION_JSON)
                     .body(body)
                     .retrieve()
@@ -110,6 +158,14 @@ public class LocalModelClient {
             log.warn("model call failed: {}", e.getClass().getSimpleName());
             return Optional.empty();
         }
+    }
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    record TagsResponse(List<ModelTag> models) {
+    }
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    record ModelTag(String name) {
     }
 
     @JsonIgnoreProperties(ignoreUnknown = true)

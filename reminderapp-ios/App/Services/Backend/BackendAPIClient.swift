@@ -81,6 +81,9 @@ final class BackendAPIClient {
         let _: MessageResponse = try await send("POST", "/auth/password-reset/confirm", body: ResetConfirmBody(email: email, code: code, newPassword: newPassword), auth: false)
     }
 
+    /// Fires when the session ends (sign-out, expired refresh token, deletion).
+    static let sessionEnded = Notification.Name("BackendSessionEnded")
+
     func logout() async {
         if let refresh = KeychainTokenStore.refreshToken() {
             try? await sendNoContent("POST", "/auth/logout", body: RefreshBody(refreshToken: refresh), auth: false)
@@ -132,12 +135,24 @@ final class BackendAPIClient {
         }
     }
 
+    /// Starts (or re-starts) a tutorial. Returns at once: status "ready" if the server's
+    /// tutorial library already had it, otherwise "pending" while the GPU generates it.
     func generateTutorial(for task: TaskSnapshot) async throws -> TutorialDTO {
         do {
             return try await send("POST", "/api/tutorials/\(task.id.uuidString)/generate", body: GenerateTutorialBody(task: task))
         } catch BackendError.server(_, let code, _) where code == "AI_CONSENT_REQUIRED" {
             throw BackendError.consentRequired
         }
+    }
+
+    func aiStatus() async throws -> AIStatusDTO {
+        try await send("GET", "/api/ai/status", body: Optional<EmptyBody>.none)
+    }
+
+    // MARK: Sync
+
+    func sync(_ body: SyncRequestBody) async throws -> SyncResponseDTO {
+        try await send("POST", "/api/sync", body: body)
     }
 
     func saveTutorial(taskID: UUID, _ body: SaveTutorialBody) async throws -> TutorialDTO {
@@ -162,6 +177,7 @@ final class BackendAPIClient {
     private func clearSession() {
         accessToken = nil
         KeychainTokenStore.clear()
+        NotificationCenter.default.post(name: BackendAPIClient.sessionEnded, object: nil)
     }
 
     private func refreshSession() async throws {

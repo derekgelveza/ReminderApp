@@ -61,12 +61,17 @@ public class TutorialController {
         return ResponseEntity.noContent().build();
     }
 
-    /** Ask the AI for a guide (steps + videos) for this task and save it. Requires AI consent. */
+    /**
+     * Ask for an AI guide (steps + videos) for this task. Requires AI consent. Answers at once:
+     * 200 with status "ready" when the tutorial library already has it, otherwise 202 with
+     * status "pending" while the GPU generates it; poll GET /api/tutorials/{taskId}.
+     */
     @PostMapping("/{taskId}/generate")
-    public TutorialResponse generate(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID taskId,
-                                     @Valid @RequestBody GenerateRequest body) {
-        limits.user("ai-generate", me.id(), 5, Duration.ofMinutes(1));
-        return tutorials.generate(me.id(), taskId, body);
+    public ResponseEntity<TutorialResponse> generate(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID taskId,
+                                                     @Valid @RequestBody GenerateRequest body) {
+        limits.user("ai-generate", me.id(), 10, Duration.ofMinutes(1));
+        TutorialResponse result = tutorials.request(me.id(), taskId, body);
+        return "pending".equals(result.status()) ? ResponseEntity.accepted().body(result) : ResponseEntity.ok(result);
     }
 
     @PostMapping("/{taskId}/report")

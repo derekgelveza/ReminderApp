@@ -11,8 +11,12 @@ public final class TutorialDtos {
     private TutorialDtos() {
     }
 
-    /** Category IDs from the iOS CategoryCatalog. Anything else is rejected. */
-    public static final String CATEGORY_PATTERN = "^(cars|house|yard|personal|health|pets|work|finance)$";
+    /**
+     * Category IDs from the iOS CategoryCatalog, plus the user's own categories
+     * ("custom-" + UUID, from UserCategory). Anything else is rejected.
+     */
+    public static final String CATEGORY_PATTERN =
+            "^(cars|house|yard|personal|general|health|pets|work|finance|custom-[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12})$";
 
     /**
      * What the app sends to generate a guide: the task's own fields and nothing else.
@@ -44,8 +48,14 @@ public final class TutorialDtos {
     public record VideoResponse(String platform, String title, String channel, String url, String videoId) {
     }
 
+    /**
+     * status: "pending" (generating on the GPU; poll GET until it changes), "ready", or
+     * "failed" with failureCode (AI_DAILY_LIMIT, AI_BUSY, AI_UNAVAILABLE, INTERRUPTED, ERROR).
+     */
     public record TutorialResponse(
             String taskId,
+            String status,
+            String failureCode,
             String taskTitle,
             String categoryId,
             String scope,

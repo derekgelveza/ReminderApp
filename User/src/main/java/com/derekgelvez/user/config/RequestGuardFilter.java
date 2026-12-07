@@ -12,12 +12,14 @@ import java.io.IOException;
 /**
  * First line of defense, before authentication:
  *  - per-IP global rate limit (300 requests/minute)
- *  - bodies over 32 KB rejected (the largest legitimate body is a few KB)
+ *  - bodies over 32 KB rejected (512 KB for /api/sync, which batches up to 300 reminders)
  *  - bodies must declare Content-Length (no chunked streaming) and be JSON
  * Keeps oversized or streaming bodies from tying up threads or memory.
  */
 public class RequestGuardFilter extends OncePerRequestFilter {
     static final long MAX_BODY_BYTES = 32 * 1024;
+    /** /api/sync carries up to 300 reminders per call. */
+    static final long MAX_SYNC_BODY_BYTES = 512 * 1024;
 
     private final RateLimitService rateLimits;
 
@@ -36,7 +38,8 @@ public class RequestGuardFilter extends OncePerRequestFilter {
         boolean hasBody = "POST".equals(method) || "PUT".equals(method) || "PATCH".equals(method);
         long length = request.getContentLengthLong();
         boolean chunked = request.getHeader("Transfer-Encoding") != null;
-        if (length > MAX_BODY_BYTES || (length < 0 && chunked)) {
+        long max = "/api/sync".equals(request.getRequestURI()) ? MAX_SYNC_BODY_BYTES : MAX_BODY_BYTES;
+        if (length > max || (length < 0 && chunked)) {
             write(response, 413, "PAYLOAD_TOO_LARGE", "Request body is too large.");
             return;
         }

@@ -22,6 +22,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
@@ -32,25 +33,29 @@ import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 
 /**
- * The AI guide pipeline. Each step only runs if the previous one passed:
+ * The AI guide pipeline, split in two so a request returns in milliseconds:
  *
- *  1. (caller) authenticated user who has given AI consent; per-user burst rate limit
- *  2. (caller) sanitized input (InputSanitizer) - links, emails, markup rejected with 400
- *  3. keyword pre-filter (ScopePrefilter) - high-risk / off-topic answered with a fixed card
- *  4. exact-match cache (free; doesn't count toward quota)
- *  5. GPU slot (semaphore) - busy -> 503, nothing charged
- *  6. per-user daily quota, then global daily cap (atomic DB counters)
- *  7. local model: web research with server-run tools, then JSON-schema-constrained answer
- *  8. validate output (GuideOutputValidator); on failure use a fixed fallback guide
- *  9. videos: YouTube Data API if a key is set, else SearXNG video search; links built in
- *     code from validated video IDs
- * 10. cache the validated result
+ * quick() - runs inline with the request:
+ *   1. keyword pre-filter (ScopePrefilter): high-risk / off-topic -> fixed card
+ *   2. tutorial library (AiGuideCache) exact match -> stored guide, videos refreshed if stale
  *
- * No raw task text, prompts or model output are logged.
+ * generateBlocking() - runs on the background generation worker:
+ *   3. GPU slot (waits its turn; one generation at a time by default)
+ *   4. per-user daily quota, then global daily cap (atomic DB counters)
+ *   5. local model: web research with server-run tools, then a JSON-schema-constrained answer
+ *   6. output validation (GuideOutputValidator)
+ *   7. videos: YouTube Data API if a key is set, else SearXNG video search; links built in
+ *      code from validated video IDs
+ *   8. the result is added to the library, so the next user with the same task gets it instantly
+ *
+ * Input must already be sanitized (InputSanitizer.forModel). No raw task text, prompts or
+ * model output are logged.
  */
 @Service
 public class GuideService {
     private static final Logger log = LoggerFactory.getLogger(GuideService.class);
+    static final Duration VIDEO_TTL = Duration.ofDays(30);
+    static final Duration MAX_SLOT_WAIT = Duration.ofMinutes(5);
 
     public record GuideInput(String title, String categoryId, String completionMode, List<String> prepItems) {
     }
@@ -58,59 +63,87 @@ public class GuideService {
     private final LocalGuideGenerator generator;
     private final YouTubeClient youtube;
     private final WebSearchClient search;
-    private final AiGuideCacheRepository cache;
+    private final AiGuideCacheRepository library;
     private final AiUsageRepository usage;
     private final TransactionTemplate tx;
     private final AppProperties.Ai config;
     private final Semaphore gpuSlots;
 
     public GuideService(LocalGuideGenerator generator, YouTubeClient youtube, WebSearchClient search,
-                        AiGuideCacheRepository cache, AiUsageRepository usage, TransactionTemplate tx,
+                        AiGuideCacheRepository library, AiUsageRepository usage, TransactionTemplate tx,
                         AppProperties properties) {
         this.generator = generator;
         this.youtube = youtube;
         this.search = search;
-        this.cache = cache;
+        this.library = library;
         this.usage = usage;
         this.tx = tx;
         this.config = properties.ai();
         this.gpuSlots = new Semaphore(Math.max(1, config.maxConcurrent()), true);
     }
 
-    /** Input must already be sanitized. Runs outside a DB transaction so slow calls don't hold connections. */
-    public GuideDraft generate(UUID userId, GuideInput input) {
+    public boolean modelConfigured() {
+        return generator.available();
+    }
+
+    /** Guides that need no GPU: fixed cards and library hits. Empty means "generate it". */
+    public Optional<GuideDraft> quick(GuideInput input) {
         Optional<GuideScope> pre = ScopePrefilter.check(input.title(), input.prepItems());
         if (pre.isPresent()) {
-            log.info("guide user={} prefilter={}", userId, pre.get());
-            return pre.get() == GuideScope.HIGH_RISK ? GuideDraft.highRisk() : GuideDraft.outOfScope();
+            return Optional.of(pre.get() == GuideScope.HIGH_RISK ? GuideDraft.highRisk() : GuideDraft.outOfScope());
         }
-
-        String key = Secrets.sha256(
-                InputSanitizer.normalizeKey(input.title()) + "|" + input.categoryId() + "|" + input.completionMode());
-        Optional<AiGuideCache> cached = cache.findById(key).filter(c -> c.getExpiresAt().isAfter(Instant.now()));
-        if (cached.isPresent()) {
-            AiGuideCache c = cached.get();
-            log.info("guide user={} cache=hit scope={}", userId, c.getScope());
-            return withUserPrep(new GuideDraft(c.getScope(), c.getSummary(), c.getSteps(), c.getToolsAndSupplies(),
-                    c.getSafetyNotes(), c.getVideoSearchQuery(), c.getVideos(), true), input);
+        String key = libraryKey(input);
+        Optional<AiGuideCache> hit = library.findById(key);
+        if (hit.isEmpty()) {
+            return Optional.empty();
         }
+        AiGuideCache entry = hit.get();
+        List<VideoLink> videos = entry.getVideos();
+        boolean stale = entry.getExpiresAt().isBefore(Instant.now());
+        if (entry.getScope() == GuideScope.IN_SCOPE && (stale || videos.isEmpty())) {
+            videos = findVideos(entry.getVideoSearchQuery() != null ? entry.getVideoSearchQuery() : input.title());
+        }
+        List<VideoLink> finalVideos = videos;
+        tx.executeWithoutResult(s -> library.findById(key).ifPresent(e -> {
+            e.recordHit();
+            if (stale || e.getVideos().isEmpty()) {
+                e.refreshVideos(finalVideos, Instant.now().plus(VIDEO_TTL));
+            }
+            library.save(e);
+        }));
+        return Optional.of(withUserPrep(new GuideDraft(entry.getScope(), entry.getSummary(), entry.getSteps(),
+                entry.getToolsAndSupplies(), entry.getSafetyNotes(), entry.getVideoSearchQuery(), finalVideos, true), input));
+    }
 
+    /** True if the user still has guides left today. A cheap pre-check; the real count is atomic in generateBlocking. */
+    public boolean underDailyLimit(UUID userId) {
+        return usage.usedToday(userId, LocalDate.now(ZoneOffset.UTC)) < config.perUserDailyLimit();
+    }
+
+    /**
+     * Generates with the local model. Runs on the background worker; may wait for the GPU.
+     * @throws ApiException with code AI_DAILY_LIMIT, AI_BUSY or AI_UNAVAILABLE
+     */
+    public GuideDraft generateBlocking(UUID userId, GuideInput input) {
         if (!generator.available()) {
-            return GuideDraft.fallback(input.title(), input.prepItems());
+            throw unavailable();
         }
-
         boolean acquired;
         try {
-            acquired = gpuSlots.tryAcquire(20, TimeUnit.SECONDS);
+            acquired = gpuSlots.tryAcquire(MAX_SLOT_WAIT.toSeconds(), TimeUnit.SECONDS);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             acquired = false;
         }
         if (!acquired) {
-            throw new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "AI_BUSY",
-                    "The guide generator is busy. Try again in a minute.");
+            throw new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "AI_BUSY", "The guide generator is busy.");
         }
         try {
+            // Another worker may have produced the same guide while this one waited.
+            Optional<GuideDraft> again = quick(input);
+            if (again.isPresent()) {
+                return again.get();
+            }
             LocalDate today = LocalDate.now(ZoneOffset.UTC);
             Integer allowed = tx.execute(s -> usage.incrementUserIfBelow(userId, today, config.perUserDailyLimit()));
             if (allowed == null || allowed == 0) {
@@ -120,31 +153,42 @@ public class GuideService {
             Integer globalOk = tx.execute(s -> usage.incrementGlobalIfBelow(today, config.globalDailyLimit()));
             if (globalOk == null || globalOk == 0) {
                 log.warn("guide global daily AI limit reached");
-                return GuideDraft.fallback(input.title(), input.prepItems());
+                throw unavailable();
             }
 
             long start = System.nanoTime();
-            String message = GuidePrompt.userMessage(input.title(), input.categoryId(), input.completionMode(), input.prepItems());
-            Optional<GuideDraft> validated = generator.generate(message)
-                    .flatMap(raw -> GuideOutputValidator.validate(raw, input.title()));
-            if (validated.isEmpty()) {
-                log.warn("guide user={} model output rejected or unavailable", userId);
-                return GuideDraft.fallback(input.title(), input.prepItems());
-            }
-            GuideDraft draft = validated.get();
+            String message = GuidePrompt.userMessage(input.title(), modelCategory(input.categoryId()),
+                    input.completionMode(), input.prepItems());
+            GuideDraft draft = generator.generate(message)
+                    .flatMap(raw -> GuideOutputValidator.validate(raw, input.title()))
+                    .orElseThrow(() -> {
+                        log.warn("guide user={} model output rejected or unavailable", userId);
+                        return unavailable();
+                    });
             if (draft.scope() == GuideScope.IN_SCOPE) {
                 draft = draft.withVideos(findVideos(draft.videoSearchQuery()));
             }
-            log.info("guide user={} cache=miss scope={} ms={}", userId, draft.scope(), (System.nanoTime() - start) / 1_000_000);
+            log.info("guide user={} generated scope={} ms={}", userId, draft.scope(), (System.nanoTime() - start) / 1_000_000);
 
-            GuideDraft toCache = draft;
-            tx.executeWithoutResult(s -> cache.save(new AiGuideCache(key, toCache.scope(), toCache.summary(), toCache.steps(),
-                    toCache.toolsAndSupplies(), toCache.safetyNotes(), toCache.videos(), toCache.videoSearchQuery(),
-                    Instant.now().plus(config.cacheTtl()))));
+            GuideDraft toStore = draft;
+            String key = libraryKey(input);
+            tx.executeWithoutResult(s -> library.save(new AiGuideCache(key, toStore.scope(), toStore.summary(),
+                    toStore.steps(), toStore.toolsAndSupplies(), toStore.safetyNotes(), toStore.videos(),
+                    toStore.videoSearchQuery(), Instant.now().plus(VIDEO_TTL))));
             return withUserPrep(draft, input);
         } finally {
             gpuSlots.release();
         }
+    }
+
+    static String libraryKey(GuideInput input) {
+        return Secrets.sha256(InputSanitizer.normalizeKey(input.title()) + "|" + modelCategory(input.categoryId())
+                + "|" + input.completionMode());
+    }
+
+    /** User-made categories are private names; the model (and library key) only sees "other". */
+    static String modelCategory(String categoryId) {
+        return categoryId != null && categoryId.startsWith("custom-") ? "other" : categoryId;
     }
 
     private List<VideoLink> findVideos(String query) {
@@ -153,6 +197,10 @@ public class GuideService {
             videos = search.youtubeVideos(query, 5);
         }
         return videos;
+    }
+
+    private static ApiException unavailable() {
+        return new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "AI_UNAVAILABLE", "AI guides are unavailable right now.");
     }
 
     /** The user's own prep list wins over the generated one (same as the app's mock behavior). */

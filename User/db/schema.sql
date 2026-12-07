@@ -1,8 +1,9 @@
 -- =============================================================================
 -- Heads Up / ReminderApp API schema for Supabase Postgres
 --
--- Run once in the Supabase SQL editor (as the default "postgres" user), then set
--- the reminder_api password separately (see the bottom of this file).
+-- Run in the Supabase SQL editor (as the default "postgres" user), then set the
+-- reminder_api password separately (see the bottom of this file). Safe to re-run:
+-- an existing v1 database is upgraded in place (new tables, added columns).
 --
 -- Security model:
 --  * Everything lives in schema "app", which is NOT in Supabase's exposed API
@@ -81,7 +82,7 @@ create table if not exists app.tutorials (
   user_id            uuid not null references app.users(id) on delete cascade,
   task_id            uuid not null,
   task_title         varchar(100) not null,
-  category_id        varchar(20)  not null,
+  category_id        varchar(60)  not null,
   scope              varchar(20)  not null check (scope in ('IN_SCOPE', 'HIGH_RISK', 'OUT_OF_SCOPE')),
   source             varchar(10)  not null check (source in ('AI', 'USER')),
   summary            varchar(300) not null,
@@ -133,6 +134,60 @@ create table if not exists app.ai_global_usage (
   count integer not null default 0
 );
 
+-- Device sync (v2). Tasks and custom categories mirror what each user has on their
+-- phone, so they can be restored on another device. Keys are (user_id, client id):
+-- a client-chosen UUID can never collide with or overwrite another user's row.
+create table if not exists app.tasks (
+  id                     uuid primary key,
+  user_id                uuid not null references app.users(id) on delete cascade,
+  task_id                uuid not null,
+  title                  varchar(200) not null,
+  category_id            varchar(60)  not null,
+  due_date               timestamptz  not null,
+  reminder_offsets       varchar(200) not null default '',
+  prep_items             text not null default '',
+  completion_mode        varchar(20)  not null default 'diy' check (completion_mode in ('diy', 'professional')),
+  recurrence             varchar(10)  not null default 'never' check (recurrence in ('never', 'daily', 'weekly', 'monthly', 'yearly')),
+  priority               varchar(10)  not null default 'medium' check (priority in ('high', 'medium', 'low')),
+  prep_reminder_enabled  boolean not null default true,
+  alarm_enabled          boolean not null default false,
+  live_activity_enabled  boolean not null default false,
+  completed              boolean not null default false,
+  client_created_at      timestamptz,
+  client_updated_at      timestamptz not null,
+  server_updated_at      timestamptz not null default now(),
+  deleted_at             timestamptz,
+  unique (user_id, task_id),
+  constraint tasks_size check (length(prep_items) < 4000)
+);
+create index if not exists tasks_user_sync_idx on app.tasks (user_id, server_updated_at);
+
+create table if not exists app.user_categories (
+  id                 uuid primary key,
+  user_id            uuid not null references app.users(id) on delete cascade,
+  category_id        varchar(60) not null,
+  name               varchar(50) not null,
+  client_updated_at  timestamptz not null,
+  server_updated_at  timestamptz not null default now(),
+  deleted_at         timestamptz,
+  unique (user_id, category_id)
+);
+create index if not exists user_categories_sync_idx on app.user_categories (user_id, server_updated_at);
+
+-- Tutorials (v2): generation runs in the background; the row shows its status.
+alter table app.tutorials add column if not exists status varchar(10) not null default 'READY';
+alter table app.tutorials add column if not exists failure_code varchar(30);
+alter table app.tutorials drop constraint if exists tutorials_status_check;
+alter table app.tutorials add constraint tutorials_status_check check (status in ('PENDING', 'READY', 'FAILED'));
+alter table app.tutorials alter column category_id type varchar(60);
+create index if not exists tutorials_user_status_idx on app.tutorials (user_id, status, updated_at);
+
+-- Tutorial library (v2): ai_guide_cache is now permanent. Guide text is kept for every
+-- task title ever generated; only the YouTube video list expires (expires_at) and is
+-- refreshed on the next use, per the YouTube API's 30-day data-retention rule.
+alter table app.ai_guide_cache add column if not exists created_at timestamptz not null default now();
+alter table app.ai_guide_cache add column if not exists hit_count integer not null default 0;
+
 -- -----------------------------------------------------------------------------
 -- Privileges: data access only. No TRUNCATE, REFERENCES, TRIGGER or DDL.
 grant select, insert, update, delete on all tables in schema app to reminder_api;
@@ -143,7 +198,7 @@ do $$
 declare t text;
 begin
   foreach t in array array['users','one_time_codes','refresh_tokens','tutorials','tutorial_reports',
-                           'ai_guide_cache','ai_usage','ai_global_usage']
+                           'ai_guide_cache','ai_usage','ai_global_usage','tasks','user_categories']
   loop
     execute format('alter table app.%I enable row level security', t);
     execute format('alter table app.%I force row level security', t);

@@ -1,47 +1,63 @@
 # iOS integration
 
-New files in `reminderapp-ios/ReminderApp/Services/Backend/` (picked up automatically by the Xcode project's synchronized folder):
+The app works fully offline without an account. Signing in (Settings › Account) turns on backup, sync and AI guides.
+
+## Files (`reminderapp-ios/App/`)
 
 | File | Purpose |
 | --- | --- |
-| `BackendAPIClient.swift` | All endpoints, token refresh, error mapping |
-| `BackendModels.swift` | Codable request/response types |
-| `KeychainTokenStore.swift` | Refresh token in the Keychain (this device only) |
-| `LiveTutorialServices.swift` | `LiveAIStepsService` and `LiveVideoRecommendationService`, drop-in replacements for the mocks |
+| `Services/Backend/BackendAPIClient.swift` | Every server call, token refresh, error mapping. Access token in memory, refresh token in the Keychain |
+| `Services/Backend/BackendModels.swift` | Request and response types, including sync |
+| `Services/Backend/KeychainTokenStore.swift` | Refresh token, this device only |
+| `Services/Backend/TaskSyncService.swift` | Two-way sync of reminders, custom categories and tutorial status |
+| `Services/Backend/LiveTutorialServices.swift` | Guide and video services for the detail screen: saved copy → server → offline mock |
+| `Models/SavedTutorial.swift` | The phone's copy of a tutorial, for its own tasks only |
+| `Views/AccountSectionView.swift` | Settings › Account: sign in, create account, verify, reset password, AI guides switch, sync status, sign out, delete account |
 
-Nothing existing was changed: the app still runs on the mocks until you switch.
+Changes to existing files are small:
 
-## 1. Set the server URL
+- `ReminderAppApp`: registers `SavedTutorial`, configures sync.
+- `SeedDataService`: remembers the sample reminders so they aren't uploaded unless edited.
+- `TaskDetailViewModel`: defaults to the live services.
+- `AppTabsView`: starts a sync when anything changes or the app opens.
+- `SettingsView`: shows the account section.
+- `AppInfo.plist`: adds the `APIBaseURL` key.
 
-Target → Info → add `APIBaseURL` (String) = `https://api.example.com`. Only `https` URLs are accepted. The URL isn't secret; no keys ever go in the app.
+## Setup
 
-## 2. Switch the detail screen to live services
+Set `APIBaseURL` in `AppInfo.plist` to the server's https address (e.g. `https://api.example.com`). It's empty in git, which means "no server": the app behaves exactly as before.
 
-```swift
-TaskDetailViewModel(aiService: LiveAIStepsService(), videoService: LiveVideoRecommendationService())
+## How data flows
+
+```text
+edit / add / delete a reminder ──► SwiftData (phone, instantly) ──~2 s──► POST /api/sync ──► server copy
+                                                                               │
+                                       new task + AI guides on ──► server starts its tutorial
+                                                                               │
+phone ◄── GET /api/tutorials/{id} ◄── sync reports "ready" ◄── library hit (instant) or GPU (15–40 s)
 ```
 
-Both share one request per task (`TutorialRepository`). They return the saved tutorial if one exists, otherwise generate one, but only for a signed-in user who has opted in.
+- **Sync runs** when the app opens or comes to the foreground, about 1.5 s after any change to a reminder or custom category, after sign-in, and from "Sync now" in Settings. No editor code had to change: sync compares a fingerprint of every task with what it last sent.
+- **Another phone:** signing in pulls every reminder and category down and schedules their notifications.
+- **Conflicts:** the most recent edit wins per reminder; a deletion beats older edits. An edit made on the phone while a sync is in flight is kept and sent next time.
+- **Sample reminders** from first launch stay on the phone and aren't uploaded unless edited.
+- **Sign-out** offers to keep the reminders on the phone or remove them (they stay in the account either way). Removing is the right choice on a shared phone.
+- **Delete account** removes everything on the server; reminders on the phone stay.
 
-## 3. Screens the app still needs (App Store)
+## Tutorials on the detail screen
 
-- **Sign in / sign up / verify / reset password**, using `BackendAPIClient.shared.signup`, `.verify(email:code:password:)`, `.login`, `.requestPasswordReset`, `.confirmPasswordReset`. Keep reminders usable without an account (guideline 5.1.1(v)); ask for sign-in only when the user taps an AI guide.
-- **AI consent** before the first guide: say the task title, category and prep items are processed on your server and the title may be used to search the web, then call `setAIConsent(true)`. Offer a toggle in Settings to withdraw (`setAIConsent(false)`). Guideline 5.1.2(i).
-- **Settings → Delete account**: confirm, ask for the password, call `deleteAccount(password:)`.
-- **"Generate guide" button** instead of auto-generating on open (set `generateIfMissing: false` on both services and call `TutorialRepository.shared.regenerate(for:)` from the button). Saves quota.
-- **Report this guide** → `reportTutorial(taskID:reason:)`.
-- Show `disclaimer` (already appended to safety notes by `LiveAIStepsService`) and render all AI text as plain `Text`, never Markdown with links.
+1. The phone's `SavedTutorial` if it is ready: instant, offline.
+2. Otherwise the server. If it has no tutorial (or the title changed), the app asks for one. The server answers at once, from the library or with "pending", and the screen shows its existing "Making a simple plan…" state for up to ~90 s while the GPU works. The result is saved on the phone.
+3. Signed out, AI guides off, offline or failed: the built-in mock guide, as before.
 
-Generation takes 15–40 s on the GPU (the client allows 100 s), so show a progress state and don't block the rest of the screen. Cached guides come back instantly.
+Usually step 1 already has it: the server started the tutorial when the new task synced, and the phone downloaded it in the background.
 
-## Errors to handle
+## Still to build in the UI
 
-| `BackendError` | Show |
-| --- | --- |
-| `.notConfigured` | Fall back to the mock guide |
-| `.signedOut` | Sign-in sheet |
-| `.consentRequired` | Consent screen |
-| `.server(429, "AI_DAILY_LIMIT", msg)` | `msg` |
-| `.server(503, "AI_BUSY", msg)` | `msg` (GPU busy; let them retry) |
-| `.server(403, "EMAIL_NOT_VERIFIED", _)` | Verify-code screen |
-| anything else | `error.localizedDescription` |
+- A "Report this guide" button → `BackendAPIClient.shared.reportTutorial(taskID:reason:)` (App Store 1.2/1.4).
+- A "Regenerate" button → `TutorialRepository.shared.regenerate(for:)`.
+- Change password (`changePassword(current:new:)`) and sign out of all devices (`logoutEverywhere()`) are in the client, with no UI yet.
+
+## Errors
+
+The live services fall back to the offline guide on any error, so the detail screen never shows one. Settings shows sync errors as "Backup paused: …".
