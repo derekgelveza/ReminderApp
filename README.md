@@ -9,6 +9,9 @@ Allen Bulleigh
 ## Software Description
 The purpose of this software is to allow a user to create a reminder, tell user what they might need to complete said task, and provide instructions
 
+## iOS project
+Open `reminderapp-ios/ReminderApp.xcodeproj` in Xcode and select the shared `ReminderApp` scheme. The active iOS code and assets are in `reminderapp-ios/App`; the widget is in `reminderapp-ios/HeadsUpWidget`. Both are part of this GitHub repository.
+
 ## Architecture
 Java/Springboot backend
 Swift frontend
