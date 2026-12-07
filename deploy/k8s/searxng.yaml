@@ -1,0 +1,118 @@
+# Self-hosted metasearch (SearXNG) that gives the model web search. Internal only: no
+# Ingress, and the NetworkPolicy lets only the API pod query it. SafeSearch strict.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: searxng-settings
+  namespace: reminder-app
+data:
+  settings.yml: |
+    use_default_settings: true
+    general:
+      instance_name: "reminder-search"
+      enable_metrics: false
+    server:
+      # The real key comes from the SEARXNG_SECRET env var (Secret searxng-env).
+      secret_key: "overridden-by-SEARXNG_SECRET"
+      limiter: false
+      public_instance: false
+      image_proxy: false
+      method: "GET"
+    search:
+      safe_search: 2
+      autocomplete: ""
+      formats:
+        - html
+        - json
+    outgoing:
+      request_timeout: 4.0
+      max_request_timeout: 6.0
+    ui:
+      static_use_hash: true
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: searxng
+  namespace: reminder-app
+  labels:
+    app: searxng
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: searxng
+  template:
+    metadata:
+      labels:
+        app: searxng
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 977
+        runAsGroup: 977
+        fsGroup: 977
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: searxng
+          # Pin a specific version/digest in production.
+          image: searxng/searxng:latest
+          ports:
+            - name: http
+              containerPort: 8080
+          env:
+            - name: SEARXNG_BASE_URL
+              value: "http://searxng:8080/"
+          envFrom:
+            - secretRef:
+                name: searxng-env
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              memory: 512Mi
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 15
+          volumeMounts:
+            - name: settings
+              mountPath: /etc/searxng/settings.yml
+              subPath: settings.yml
+              readOnly: true
+            - name: cache
+              mountPath: /var/cache/searxng
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: settings
+          configMap:
+            name: searxng-settings
+        - name: cache
+          emptyDir: {}
+        - name: tmp
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: searxng
+  namespace: reminder-app
+spec:
+  type: ClusterIP
+  selector:
+    app: searxng
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http

@@ -13,9 +13,11 @@ The purpose of this software is to allow a user to create a reminder, tell user 
 Open `reminderapp-ios/ReminderApp.xcodeproj` in Xcode and select the shared `ReminderApp` scheme. The active iOS code and assets are in `reminderapp-ios/App`; the widget is in `reminderapp-ios/HeadsUpWidget`. Both are part of this GitHub repository.
 
 ## Architecture
-Java/Springboot backend
-Swift frontend
+Java/Springboot backend (`User/`): accounts, saved tutorials, AI tutorials on a self-hosted GPU model with web search
+Swift frontend (`reminderapp-ios/`)
 Supabase db
+
+Backend docs: [docs/server/README.md](docs/server/README.md) (setup, [API](docs/server/API.md), [security](docs/server/SECURITY.md), [AI design](docs/server/AI.md), [iOS integration](docs/server/IOS_INTEGRATION.md))
 
 ## Software Features
 
