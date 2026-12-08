@@ -8,6 +8,8 @@ struct TaskDetailView: View {
     @State private var viewModel = TaskDetailViewModel()
     @State private var showingEditor = false
     @State private var errorMessage: String?
+    @State private var showingReport = false
+    @State private var reportReason = ""
     let task: TaskItem
 
     var body: some View {
@@ -28,8 +30,59 @@ struct TaskDetailView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("Edit") { showingEditor = true }.fontWeight(.semibold) } }
         .sheet(isPresented: $showingEditor) { TaskEditorView(existingTask: task) }
+        .sheet(isPresented: $showingReport) { reportSheet }
         .task(id: task.id) { await viewModel.load(for: task) }
         .alert("Heads Up", isPresented: Binding(get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })) { Button("OK") { errorMessage = nil } } message: { Text(errorMessage ?? "") }
+    }
+
+    /// Shown only on guides from the server: ask for a new one, or report a bad one (App Store 1.2 / 1.4).
+    private var guideActions: some View {
+        HStack(spacing: 18) {
+            Button {
+                Task { if let message = await viewModel.regenerate(for: task) { errorMessage = message } }
+            } label: {
+                if viewModel.isRegenerating {
+                    HStack(spacing: 6) { ProgressView(); Text("Making a new guide…") }
+                } else {
+                    Label("Regenerate", systemImage: "arrow.clockwise")
+                }
+            }
+            .disabled(viewModel.isRegenerating)
+            .foregroundStyle(AppPalette.blue)
+            Button { reportReason = ""; showingReport = true } label: { Label("Report", systemImage: "flag") }
+                .foregroundStyle(AppPalette.muted)
+            Spacer()
+        }
+        .font(.subheadline.weight(.semibold))
+        .buttonStyle(.plain)
+        .padding(.top, 4)
+    }
+
+    private var reportSheet: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    TextField("What's wrong with this guide?", text: $reportReason, axis: .vertical)
+                        .lineLimit(3...8)
+                } footer: {
+                    Text("Reports go to the Heads Up team for review. Include anything unsafe, wrong or off-topic.")
+                }
+            }
+            .navigationTitle("Report this guide")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { showingReport = false } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Send") {
+                        let reason = reportReason.trimmingCharacters(in: .whitespacesAndNewlines)
+                        showingReport = false
+                        Task { errorMessage = await viewModel.report(for: task, reason: reason) }
+                    }
+                    .disabled(reportReason.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
+        }
+        .presentationDetents([.medium])
     }
 
     private var hero: some View {
@@ -66,7 +119,7 @@ struct TaskDetailView: View {
 
     private var guideCard: some View {
         SoftCard {
-            VStack(alignment: .leading, spacing: 14) { HStack { Text("How to do it").font(.headline).foregroundStyle(AppPalette.ink); Spacer(); Image(systemName: "wand.and.stars").foregroundStyle(AppPalette.blue) }; if viewModel.isLoading { ProgressView("Making a simple plan…") } else if let guide = viewModel.guide { Text(guide.summary).font(.subheadline).foregroundStyle(AppPalette.muted); ForEach(Array(guide.steps.enumerated()), id: \.offset) { index, step in HStack(alignment: .top, spacing: 10) { Text("\(index + 1)").font(.caption.bold()).foregroundStyle(.white).frame(width: 24, height: 24).background(AppPalette.blue, in: Circle()); Text(step).font(.subheadline).foregroundStyle(AppPalette.ink) } }; if !guide.safetyNotes.isEmpty { Text(guide.safetyNotes.joined(separator: " ")).font(.caption).foregroundStyle(AppPalette.ink) } } }
+            VStack(alignment: .leading, spacing: 14) { HStack { Text("How to do it").font(.headline).foregroundStyle(AppPalette.ink); Spacer(); Image(systemName: "wand.and.stars").foregroundStyle(AppPalette.blue) }; if viewModel.isLoading { ProgressView("Making a simple plan…") } else if let guide = viewModel.guide { Text(guide.summary).font(.subheadline).foregroundStyle(AppPalette.muted); ForEach(Array(guide.steps.enumerated()), id: \.offset) { index, step in HStack(alignment: .top, spacing: 10) { Text("\(index + 1)").font(.caption.bold()).foregroundStyle(.white).frame(width: 24, height: 24).background(AppPalette.blue, in: Circle()); Text(step).font(.subheadline).foregroundStyle(AppPalette.ink) } }; if !guide.safetyNotes.isEmpty { Text(guide.safetyNotes.joined(separator: " ")).font(.caption).foregroundStyle(AppPalette.ink) }; if viewModel.isServerGuide { guideActions } } }
         }
     }
 

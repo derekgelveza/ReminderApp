@@ -34,9 +34,14 @@ final class TutorialRepository {
         return await work.value
     }
 
-    /// Ask the server for a fresh tutorial (a "Regenerate" button).
-    func regenerate(for task: TaskSnapshot) async -> SavedTutorial? {
-        guard api.isConfigured, api.isSignedIn, let started = try? await api.generateTutorial(for: task) else { return nil }
+    /// Whether the guide on screen for this task came from the server (not the offline guide).
+    func hasServerGuide(for taskID: UUID) -> Bool {
+        api.isSignedIn && sync.localTutorial(taskID: taskID)?.status == "ready"
+    }
+
+    /// Ask the server for a brand-new guide (the "Regenerate" button). Throws so the screen can say why.
+    func regenerate(for task: TaskSnapshot) async throws -> SavedTutorial? {
+        let started = try await api.generateTutorial(for: task, fresh: true)
         sync.save(started, taskID: task.id)
         return await waitUntilDone(task.id, current: started)
     }

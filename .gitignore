@@ -51,3 +51,6 @@ Secrets.xcconfig
 ### Xcode per-user state ###
 xcuserdata/
 .DS_Store
+
+### Deploy packager output (contains secrets) ###
+deploy/dist/

@@ -26,7 +26,9 @@ public final class TutorialDtos {
             @NotBlank @Size(max = 100) String title,
             @NotBlank @Pattern(regexp = CATEGORY_PATTERN) String categoryId,
             @Size(max = 20) List<@NotBlank @Size(max = 60) String> prepItems,
-            @Pattern(regexp = "^(diy|professional)$") String completionMode
+            @Pattern(regexp = "^(diy|professional)$") String completionMode,
+            /** true = "Regenerate": skip the tutorial library and write a new guide (counts toward the daily limit). */
+            Boolean fresh
     ) {
     }
 

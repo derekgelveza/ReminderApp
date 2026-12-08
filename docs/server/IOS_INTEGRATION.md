@@ -52,11 +52,18 @@ phone ◄── GET /api/tutorials/{id} ◄── sync reports "ready" ◄──
 
 Usually step 1 already has it: the server started the tutorial when the new task synced, and the phone downloaded it in the background.
 
+## Guide buttons
+
+Under a guide that came from the server, the detail screen shows:
+
+- **Regenerate:** asks for a brand-new guide (`fresh: true` skips the tutorial library and replaces its entry). Counts toward the daily limit.
+- **Report:** a short form that sends the reason to `POST /api/tutorials/{taskId}/report` for review (App Store 1.2 / 1.4).
+
+They're hidden on the offline guide.
+
 ## Still to build in the UI
 
-- A "Report this guide" button → `BackendAPIClient.shared.reportTutorial(taskID:reason:)` (App Store 1.2/1.4).
-- A "Regenerate" button → `TutorialRepository.shared.regenerate(for:)`.
-- Change password (`changePassword(current:new:)`) and sign out of all devices (`logoutEverywhere()`) are in the client, with no UI yet.
+Change password (`changePassword(current:new:)`) and sign out of all devices (`logoutEverywhere()`) are in the client, with no UI yet.
 
 ## Errors
 

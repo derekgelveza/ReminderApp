@@ -137,9 +137,9 @@ final class BackendAPIClient {
 
     /// Starts (or re-starts) a tutorial. Returns at once: status "ready" if the server's
     /// tutorial library already had it, otherwise "pending" while the GPU generates it.
-    func generateTutorial(for task: TaskSnapshot) async throws -> TutorialDTO {
+    func generateTutorial(for task: TaskSnapshot, fresh: Bool = false) async throws -> TutorialDTO {
         do {
-            return try await send("POST", "/api/tutorials/\(task.id.uuidString)/generate", body: GenerateTutorialBody(task: task))
+            return try await send("POST", "/api/tutorials/\(task.id.uuidString)/generate", body: GenerateTutorialBody(task: task, fresh: fresh))
         } catch BackendError.server(_, let code, _) where code == "AI_CONSENT_REQUIRED" {
             throw BackendError.consentRequired
         }

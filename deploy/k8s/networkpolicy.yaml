@@ -78,7 +78,26 @@ spec:
         - { protocol: TCP, port: 587 }
         - { protocol: TCP, port: 465 }
 ---
-# Ollama: in from the API only. Out to the public internet on 443 (model downloads from
+# Model puller Job: may only talk to Ollama.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: model-puller
+  namespace: reminder-app
+spec:
+  podSelector:
+    matchLabels:
+      app: model-puller
+  policyTypes: ["Ingress", "Egress"]
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              app: ollama
+      ports:
+        - { protocol: TCP, port: 11434 }
+---
+# Ollama: in from the API (and the one-time model puller) only. Out to the public internet on 443 (model downloads from
 # the Ollama registry). Remove the egress rule after pulling models to fully air-gap it.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
@@ -95,6 +114,9 @@ spec:
         - podSelector:
             matchLabels:
               app: reminder-api
+        - podSelector:
+            matchLabels:
+              app: model-puller
       ports:
         - { protocol: TCP, port: 11434 }
   egress:

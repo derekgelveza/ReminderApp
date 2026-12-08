@@ -182,7 +182,7 @@ private struct AuthSheet: View {
                     case .signUp:
                         TextField("Name", text: $displayName).textContentType(.name)
                         TextField("Email", text: $email).textContentType(.username).keyboardType(.emailAddress).textInputAutocapitalization(.never).autocorrectionDisabled()
-                        SecureField("Password (10+ characters)", text: $password).textContentType(.newPassword)
+                        SecureField("Password (10 to 72 characters)", text: $password).textContentType(.newPassword)
                     case .verify:
                         Text("We emailed a 6-digit code to \(email).").font(.subheadline)
                         TextField("Code", text: $code).keyboardType(.numberPad).textContentType(.oneTimeCode)
@@ -192,7 +192,7 @@ private struct AuthSheet: View {
                     case .reset:
                         Text("We emailed a 6-digit code to \(email).").font(.subheadline)
                         TextField("Code", text: $code).keyboardType(.numberPad).textContentType(.oneTimeCode)
-                        SecureField("New password (10+ characters)", text: $password).textContentType(.newPassword)
+                        SecureField("New password (10 to 72 characters)", text: $password).textContentType(.newPassword)
                     }
                 }
                 if let info { Section { Text(info).font(.footnote).foregroundStyle(AppPalette.muted) } }
@@ -242,12 +242,15 @@ private struct AuthSheet: View {
         let hasEmail = email.contains("@")
         switch mode {
         case .signIn: return hasEmail && !password.isEmpty
-        case .signUp: return hasEmail && password.count >= 10 && !displayName.trimmingCharacters(in: .whitespaces).isEmpty
+        case .signUp: return hasEmail && validNewPassword && !displayName.trimmingCharacters(in: .whitespaces).isEmpty
         case .verify: return code.count == 6 && !password.isEmpty
         case .forgot: return hasEmail
-        case .reset: return code.count == 6 && password.count >= 10
+        case .reset: return code.count == 6 && validNewPassword
         }
     }
+
+    /// Matches the server: at least 10 characters, at most 72 bytes (bcrypt's limit).
+    private var validNewPassword: Bool { password.count >= 10 && password.utf8.count <= 72 }
 
     private func switchTo(_ next: Mode) {
         error = nil

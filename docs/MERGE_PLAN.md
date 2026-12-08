@@ -61,8 +61,8 @@ Accounts and sessions, password reset, account deletion, tutorials, AI guides on
 - **Derek's `AuthAPI.swift`** (referenced in the Week12 README) was never pushed. If it exists, it targets Week12's request shapes (`username`, `verificationCode`). The merged API uses `displayName` and `code` + `password`; `BackendAPIClient.swift` already implements every call.
 - **Week12's tests** need rewriting for the merged API against a real Postgres (Testcontainers), since the backend uses Postgres-only SQL.
 - **The committed JWT key** is still in `Week12`'s history on GitHub. The merged code never uses it; never set it as `JWT_SECRET` anywhere.
-- **Video links:** `MockVideoRecommendationService` still offers TikTok and Instagram search pages, which the App Store review doc flags (login walls). Live tutorials only return YouTube.
-- **Deployment target:** the project is set to iOS 26.5, but the app target to 18.6, and the app uses iOS 26 APIs (AlarmKit). Pick one.
+- ~~Video links: TikTok and Instagram search pages~~ removed; the offline guide links YouTube only.
+- ~~Deployment target mismatch~~ fixed: the project default was iOS 26.5 while both targets were 18.6. iOS 26 features (AlarmKit) are already behind `#available` checks, so everything is now 18.6.
 - **`AI_SETUP.md`** describes the earlier plan; [server/AI.md](server/AI.md) and [server/IOS_INTEGRATION.md](server/IOS_INTEGRATION.md) describe what's built.
 
 ## New in `integration`
@@ -72,3 +72,5 @@ Accounts and sessions, password reset, account deletion, tutorials, AI guides on
 3. **Tutorials live in both places.** The server keeps the whole tutorial library: every guide ever generated, reused instantly for anyone with the same task. Each phone stores only the tutorials for its own tasks (`SavedTutorial` in SwiftData), so they open instantly and offline.
 4. **New tasks get a tutorial automatically.** When a new task reaches the server (users with AI guides on), the server starts its tutorial right away: from the library at once, or on the GPU in the background (usually 15–40 s). The phone downloads it on the next sync, and keeps checking every 3 s while one is generating. Opening the task waits for it if it isn't ready yet.
 5. **The model stays loaded.** The server warms the model at startup and every 20 minutes, so a new tutorial doesn't wait for the model to load.
+6. **Guide buttons:** Regenerate and Report under server guides on the detail screen.
+7. **Deploy packager:** `deploy/package.py --host reminder.howellsas.com` checks the hostname is free, builds the image, and renders the manifests plus a private Secrets file (see [server/README.md](server/README.md)).

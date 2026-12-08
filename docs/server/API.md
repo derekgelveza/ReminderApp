@@ -88,9 +88,10 @@ User:
 Generate body (mirrors `TaskSnapshot`):
 
 ```json
-{ "title": "Change the oil", "categoryId": "cars", "prepItems": ["Motor oil"], "completionMode": "diy" }
+{ "title": "Change the oil", "categoryId": "cars", "prepItems": ["Motor oil"], "completionMode": "diy", "fresh": false }
 ```
 
+- `fresh: true` ("Regenerate") skips the tutorial library and writes a new guide, which replaces the library entry. It counts toward the daily limit.
 - `title` ≤ 100 chars, `prepItems` ≤ 20 × 60 chars. No links, email addresses or `< > { } [ ] | \ ``.
 - `categoryId` ∈ `cars, house, yard, personal, general, health, pets, work, finance` or a custom `custom-<uuid>` (the model sees custom categories as "other").
 - `completionMode` ∈ `diy, professional`.

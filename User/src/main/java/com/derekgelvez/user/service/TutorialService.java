@@ -147,7 +147,7 @@ public class TutorialService {
             throw ApiException.badRequest("INVALID_INPUT",
                     "Task text can't contain links, email addresses or special characters.");
         }
-        return requestInternal(userId, taskId, input, Trigger.EXPLICIT).orElseThrow();
+        return requestInternal(userId, taskId, input, Trigger.EXPLICIT, Boolean.TRUE.equals(body.fresh())).orElseThrow();
     }
 
     /**
@@ -162,13 +162,14 @@ public class TutorialService {
                     task.getCategoryId(),
                     task.getCompletionMode(),
                     InputSanitizer.forModel(task.getPrepItems(), 20, 60, "prepItems"));
-            requestInternal(userId, task.getTaskId(), input, Trigger.AUTOMATIC);
+            requestInternal(userId, task.getTaskId(), input, Trigger.AUTOMATIC, false);
         } catch (InputSanitizer.RejectedInputException | ApiException e) {
             log.debug("auto tutorial skipped: {}", e.getClass().getSimpleName());
         }
     }
 
-    private Optional<TutorialResponse> requestInternal(UUID userId, UUID taskId, GuideService.GuideInput input, Trigger trigger) {
+    private Optional<TutorialResponse> requestInternal(UUID userId, UUID taskId, GuideService.GuideInput input, Trigger trigger,
+                                                       boolean fresh) {
         boolean explicit = trigger == Trigger.EXPLICIT;
         Boolean consented = tx.execute(s -> users.findById(userId).map(User::getAiConsentAt).isPresent());
         if (!Boolean.TRUE.equals(consented)) {
@@ -194,7 +195,7 @@ public class TutorialService {
             }
         }
 
-        Optional<GuideDraft> quick = guides.quick(input);
+        Optional<GuideDraft> quick = fresh ? guides.prefilter(input) : guides.quick(input);
         if (quick.isPresent()) {
             return Optional.of(store(userId, taskId, input, Tutorial.Status.READY, null, quick.get()));
         }
@@ -210,7 +211,7 @@ public class TutorialService {
 
         TutorialResponse pending = store(userId, taskId, input, Tutorial.Status.PENDING, null, null);
         try {
-            worker.execute(() -> runJob(userId, taskId, input));
+            worker.execute(() -> runJob(userId, taskId, input, fresh));
         } catch (RejectedExecutionException e) {
             return fail(userId, taskId, input, "AI_BUSY", explicit,
                     new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "AI_BUSY", "The guide generator is busy. Try again in a minute."));
@@ -227,9 +228,9 @@ public class TutorialService {
         return Optional.of(failed);
     }
 
-    private void runJob(UUID userId, UUID taskId, GuideService.GuideInput input) {
+    private void runJob(UUID userId, UUID taskId, GuideService.GuideInput input, boolean fresh) {
         try {
-            GuideDraft draft = guides.generateBlocking(userId, input);
+            GuideDraft draft = guides.generateBlocking(userId, input, fresh);
             storeIfStillWanted(userId, taskId, input, Tutorial.Status.READY, null, draft);
         } catch (ApiException e) {
             storeIfStillWanted(userId, taskId, input, Tutorial.Status.FAILED, e.getCode(), null);

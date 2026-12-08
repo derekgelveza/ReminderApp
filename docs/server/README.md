@@ -114,7 +114,27 @@ If it doesn't show:
 
 If the GPU is attached to the Proxmox host rather than a k3s VM, it needs PCI passthrough to that VM, or a k3s agent on the host, before any of this works.
 
-### 5. Deploy to k3s
+### 5. Deploy to k3s with the packager (recommended)
+
+`deploy/package.py` (Python 3, standard library only) builds the image, renders every manifest for a hostname, and turns `User/.env` into a private Secrets file:
+
+```bash
+python deploy/package.py --host reminder.howellsas.com --image ghcr.io/chevvyy/reminder-api --push
+#   --tar          instead of --push: save an image tarball for `sudo k3s ctr images import`
+#   --no-build     use an image that already exists (with --tag)
+#   --model NAME   Ollama model to pull and use (default qwen3:8b)
+#   --apply        kubectl apply everything and wait for the rollout
+#   --pull-secret  imagePullSecret name for a private registry
+#   --force        deploy even if the hostname looks in use
+```
+
+- **Hostname check:** it first makes sure the hostname is free (DNS, an HTTPS probe, and other namespaces' Ingresses when kubectl works), and stops if it isn't.
+- **Output:** `deploy/dist/reminder-app.yaml` and `deploy/dist/reminder-secrets.yaml`. Both are git-ignored. Import the secrets file first, then the app file (Rancher › Import YAML), or use `--apply`.
+- **Model download:** the app file includes a one-time Job that downloads the model into Ollama, so there's no manual `ollama pull`.
+- **Generated secrets:** missing `JWT_SECRET`, `CODE_PEPPER` and `SEARXNG_SECRET` are generated and saved into `User/.env`.
+- **Afterwards:** add the hostname as a Cloudflare Tunnel public hostname pointing at Traefik, open `https://<host>/health`, and set `APIBaseURL` in `reminderapp-ios/AppInfo.plist`.
+
+### 6. Deploy to k3s by hand
 
 ```bash
 cd User

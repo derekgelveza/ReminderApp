@@ -139,8 +139,11 @@ struct GenerateTutorialBody: Encodable {
     let categoryId: String
     let prepItems: [String]
     let completionMode: String
+    /// true = "Regenerate": the server skips its tutorial library and writes a new guide.
+    let fresh: Bool
 
-    init(task: TaskSnapshot) {
+    init(task: TaskSnapshot, fresh: Bool = false) {
+        self.fresh = fresh
         title = String(task.title.trimmingCharacters(in: .whitespacesAndNewlines).prefix(100))
         categoryId = task.categoryID
         prepItems = Array(task.prepItems.prefix(20)).map { String($0.prefix(60)) }

@@ -5,6 +5,7 @@ resources:
   - configmap.yaml
   - networkpolicy.yaml
   - ollama.yaml
+  - ollama-pull.yaml
   - searxng.yaml
   - deployment.yaml
   - service.yaml

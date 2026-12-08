@@ -1,0 +1,54 @@
+# Downloads the model into Ollama's volume once, after Ollama starts. Retries until Ollama
+# is up. The packager renames it per model (ollama-pull-<model>) because Jobs can't be edited.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: ollama-pull-model
+  namespace: reminder-app
+spec:
+  backoffLimit: 30
+  ttlSecondsAfterFinished: 86400
+  template:
+    metadata:
+      labels:
+        app: model-puller
+    spec:
+      restartPolicy: OnFailure
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 100
+        runAsGroup: 101
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: pull
+          image: curlimages/curl:8.11.1
+          args:
+            - "-sSf"
+            - "--retry"
+            - "30"
+            - "--retry-delay"
+            - "10"
+            - "--retry-all-errors"
+            - "--max-time"
+            - "3600"
+            - "-X"
+            - "POST"
+            - "http://ollama:11434/api/pull"
+            - "-H"
+            - "Content-Type: application/json"
+            - "-d"
+            - "{\"model\":\"qwen3:8b\",\"stream\":false}"
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: 10m
+              memory: 16Mi
+            limits:
+              memory: 64Mi

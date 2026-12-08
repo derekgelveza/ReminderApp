@@ -86,11 +86,17 @@ public class GuideService {
         return generator.available();
     }
 
+    /** Fixed cards for high-risk or off-topic tasks; never sent to the model. */
+    public Optional<GuideDraft> prefilter(GuideInput input) {
+        return ScopePrefilter.check(input.title(), input.prepItems())
+                .map(scope -> scope == GuideScope.HIGH_RISK ? GuideDraft.highRisk() : GuideDraft.outOfScope());
+    }
+
     /** Guides that need no GPU: fixed cards and library hits. Empty means "generate it". */
     public Optional<GuideDraft> quick(GuideInput input) {
-        Optional<GuideScope> pre = ScopePrefilter.check(input.title(), input.prepItems());
-        if (pre.isPresent()) {
-            return Optional.of(pre.get() == GuideScope.HIGH_RISK ? GuideDraft.highRisk() : GuideDraft.outOfScope());
+        Optional<GuideDraft> card = prefilter(input);
+        if (card.isPresent()) {
+            return card;
         }
         String key = libraryKey(input);
         Optional<AiGuideCache> hit = library.findById(key);
@@ -125,6 +131,11 @@ public class GuideService {
      * @throws ApiException with code AI_DAILY_LIMIT, AI_BUSY or AI_UNAVAILABLE
      */
     public GuideDraft generateBlocking(UUID userId, GuideInput input) {
+        return generateBlocking(userId, input, false);
+    }
+
+    /** @param fresh true for "Regenerate": ignore the library and replace its entry with the new guide. */
+    public GuideDraft generateBlocking(UUID userId, GuideInput input, boolean fresh) {
         if (!generator.available()) {
             throw unavailable();
         }
@@ -140,7 +151,7 @@ public class GuideService {
         }
         try {
             // Another worker may have produced the same guide while this one waited.
-            Optional<GuideDraft> again = quick(input);
+            Optional<GuideDraft> again = fresh ? Optional.empty() : quick(input);
             if (again.isPresent()) {
                 return again.get();
             }
