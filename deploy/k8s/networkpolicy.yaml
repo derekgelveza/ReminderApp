@@ -33,8 +33,9 @@ spec:
         - { protocol: UDP, port: 53 }
         - { protocol: TCP, port: 53 }
 ---
-# API: in from Traefik only. Out to Ollama, SearXNG, and the public internet on
-# HTTPS (page reader, YouTube API), Postgres (Supabase) and SMTP.
+# API: in from Traefik only. Out to Ollama, SearXNG, the in-cluster Postgres, and the
+# public internet on HTTPS (page reader, YouTube API), Postgres (Supabase, when it's the
+# active database) and SMTP.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -68,6 +69,12 @@ spec:
               app: searxng
       ports:
         - { protocol: TCP, port: 8080 }
+    - to:
+        - podSelector:
+            matchLabels:
+              app: postgres
+      ports:
+        - { protocol: TCP, port: 5432 }
     - to:
         - ipBlock:
             cidr: 0.0.0.0/0
@@ -153,3 +160,72 @@ spec:
       ports:
         - { protocol: TCP, port: 443 }
         - { protocol: TCP, port: 80 }
+---
+# Postgres: in from the API, the schema Job and the backup CronJob only. No egress at all.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: postgres
+  namespace: reminder-app
+spec:
+  podSelector:
+    matchLabels:
+      app: postgres
+  policyTypes: ["Ingress", "Egress"]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: reminder-api
+        - podSelector:
+            matchLabels:
+              app: db-init
+        - podSelector:
+            matchLabels:
+              app: db-backup
+      ports:
+        - { protocol: TCP, port: 5432 }
+---
+# Schema Job: may only talk to Postgres.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: db-init
+  namespace: reminder-app
+spec:
+  podSelector:
+    matchLabels:
+      app: db-init
+  policyTypes: ["Ingress", "Egress"]
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              app: postgres
+      ports:
+        - { protocol: TCP, port: 5432 }
+---
+# Backup CronJob: Postgres, plus the public internet on 5432 for the optional Supabase copy.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: db-backup
+  namespace: reminder-app
+spec:
+  podSelector:
+    matchLabels:
+      app: db-backup
+  policyTypes: ["Ingress", "Egress"]
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              app: postgres
+      ports:
+        - { protocol: TCP, port: 5432 }
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10, 169.254.0.0/16, 127.0.0.0/8]
+      ports:
+        - { protocol: TCP, port: 5432 }

@@ -12,8 +12,9 @@ The server behind the Heads Up iOS app. It handles accounts, saves each user's t
 ## Architecture
 
 ```text
-iPhone app ──HTTPS──> Cloudflare Tunnel ──> Traefik (k3s) ──> reminder-api pod ──> Supabase Postgres (schema "app")
-                                                                 │
+iPhone app ──HTTPS──> Cloudflare Tunnel ──> Traefik (k3s) ──> reminder-api pod ──> postgres pod (primary, schema "app")
+                                                                 │                        │ nightly backup + copy
+                                                                 │                        └──> Supabase Postgres (secondary)
                                     (namespace reminder-app,     ├──> ollama pod (GPU node, local model)
                                      internal only)              ├──> searxng pod ──> public search engines
                                                                  ├──> public web pages (guarded page reader)
@@ -21,9 +22,10 @@ iPhone app ──HTTPS──> Cloudflare Tunnel ──> Traefik (k3s) ──> re
                                                                  └──> SMTP (verification / reset codes)
 ```
 
-- **Reminders stay on the phone** (SwiftData). The server stores only accounts and tutorials, keyed by the task's UUID.
+- **Reminders live on the phone** (SwiftData) and are backed up to the server through `/api/sync` when signed in, so they can be restored on another device. Tutorials are kept in a shared server library; each phone caches only the ones it uses.
 - **Stateless auth**: 15-minute JWT access tokens plus rotating 30-day refresh tokens.
 - **No AI provider**: the model runs on your GPU through Ollama; no task text goes to a hosted AI.
+- **Two databases**: Postgres in the cluster is the primary. Supabase is kept as a secondary: a nightly job copies the data into it, and the API can be pointed at it with one packager flag if the cluster database is down. See [Database](#1-database).
 - **No secrets in the app**: the DB password, signing keys and optional YouTube key exist only as server environment variables.
 
 ## Layout
@@ -40,15 +42,31 @@ User/
     repository/  Spring Data repositories (all tutorial queries are owner-scoped)
     security/    JWT service, rate limiter, client-IP resolver, crypto helpers
     service/     Auth, codes, refresh tokens, users, tutorials, AI pipeline, cleanup job
-  db/schema.sql  Database schema, least-privilege role and RLS for Supabase
+  db/schema.sql  Database schema, least-privilege role and RLS (runs on Supabase and plain Postgres)
   Dockerfile     Non-root distroless image
   .env.example   Every environment variable (copy to .env, which git ignores)
-deploy/k8s/      API, Ollama (GPU), SearXNG, NetworkPolicies, Ingress for k3s
+deploy/k8s/      API, Postgres (+ schema Job, nightly backup), Ollama (GPU), SearXNG, NetworkPolicies, Ingress
+deploy/package.py  Renders everything for a hostname, builds the image, writes the private Secrets file
 ```
 
 ## Setup
 
-### 1. Database (Supabase)
+### 1. Database
+
+| | Primary: Postgres in the cluster (default) | Secondary: Supabase |
+| --- | --- | --- |
+| Packager | `--db cluster` (default) | `--db supabase` |
+| Setup | None. The `db-init` Job applies `schema.sql` and sets the `reminder_api` password | Steps below, once |
+| Data | `postgres` StatefulSet, 10 Gi volume, reachable only from the API, the schema Job and the backup job | Copied nightly from the primary with `--mirror-supabase` |
+| Backups | `db-backup` CronJob, 03:17 Denver time: `pg_dump` to the `postgres-backups` volume, kept 14 days | Supabase's own backups |
+
+**Keeping Supabase as the secondary:** do the Supabase steps below once, put its connection in `DB_URL` / `DB_USERNAME` / `DB_PASSWORD` in `User/.env`, and deploy with `--mirror-supabase`. Each night, after the backup, the CronJob replaces Supabase's app data with the primary's in a single transaction (if anything fails, Supabase keeps the previous night's copy). It logs in as `reminder_api`, which can change data but not the schema.
+
+**Failing over:** if the cluster database is unavailable, re-run the packager with `--db supabase` and import the two files again. The API then runs from Supabase, missing at most the changes since the last nightly copy. To move back, restore Supabase's newer data into the cluster first (dump it with `pg_dump --data-only --schema=app` as the Supabase `postgres` user and load it into the cluster's `reminder` database), then deploy with `--db cluster` again. Otherwise the next nightly copy overwrites Supabase with the older cluster data.
+
+**Restoring a backup:** `kubectl -n reminder-app exec -i statefulset/postgres -- pg_restore --clean --if-exists -U postgres -d reminder < reminder-YYYYMMDD-HHMM.dump`. Copy the file out of the `postgres-backups` volume first, or point that volume at your NAS by giving the PVC a NAS-backed storage class.
+
+#### Supabase setup (only for the secondary or `--db supabase`)
 
 1. Supabase dashboard → SQL editor → paste and run [`User/db/schema.sql`](../../User/db/schema.sql).
 2. In a **separate, unsaved** query, give the API role a password:
@@ -64,11 +82,12 @@ cp .env.example .env          # .env is git-ignored; never commit it
 openssl rand -base64 48       # run twice: one value for JWT_SECRET, one for CODE_PEPPER
 ```
 
-Fill in `.env`:
+Fill in `.env` (the packager generates the random values for you):
 
 | Variable | Required | Notes |
 | --- | --- | --- |
-| `DB_URL`, `DB_USERNAME`, `DB_PASSWORD` | yes | Session pooler, `sslmode=require` |
+| `DB_URL`, `DB_USERNAME`, `DB_PASSWORD` | Supabase only | Supabase session pooler, `sslmode=require`. With the in-cluster database the packager sets the API's values itself |
+| `PG_SUPERUSER_PASSWORD`, `PG_APP_PASSWORD` | generated | In-cluster Postgres passwords. The packager creates them; changing `PG_APP_PASSWORD` re-runs the schema Job with the new password |
 | `JWT_SECRET` | yes | base64, ≥ 32 bytes. Rotating it signs everyone out |
 | `CODE_PEPPER` | yes | base64, ≥ 32 bytes, different from `JWT_SECRET` |
 | `MAIL_HOST`, `MAIL_PORT`, `MAIL_USERNAME`, `MAIL_PASSWORD`, `MAIL_FROM` | yes | Gmail needs an app password. A domain + transactional provider works better with Apple's private relay |
@@ -126,12 +145,15 @@ python deploy/package.py --host reminder.howellsas.com --image ghcr.io/chevvyy/r
 #   --apply        kubectl apply everything and wait for the rollout
 #   --pull-secret  imagePullSecret name for a private registry
 #   --force        deploy even if the hostname looks in use
+#   --db supabase  use Supabase as the database instead of the in-cluster Postgres
+#   --mirror-supabase  copy the in-cluster data to Supabase every night (secondary)
 ```
 
 - **Hostname check:** it first makes sure the hostname is free (DNS, an HTTPS probe, and other namespaces' Ingresses when kubectl works), and stops if it isn't.
 - **Output:** `deploy/dist/reminder-app.yaml` and `deploy/dist/reminder-secrets.yaml`. Both are git-ignored. Import the secrets file first, then the app file (Rancher › Import YAML), or use `--apply`.
 - **Model download:** the app file includes a one-time Job that downloads the model into Ollama, so there's no manual `ollama pull`.
-- **Generated secrets:** missing `JWT_SECRET`, `CODE_PEPPER` and `SEARXNG_SECRET` are generated and saved into `User/.env`.
+- **Database:** by default the app file includes Postgres, the `db-init` Job (with `schema.sql` rendered into a ConfigMap) and the nightly backup. The API waits on the database: it may restart once or twice on the first deploy until `db-init` finishes.
+- **Generated secrets:** missing `JWT_SECRET`, `CODE_PEPPER`, `SEARXNG_SECRET`, `PG_SUPERUSER_PASSWORD` and `PG_APP_PASSWORD` are generated and saved into `User/.env`.
 - **Afterwards:** add the hostname as a Cloudflare Tunnel public hostname pointing at Traefik, open `https://<host>/health`, and set `APIBaseURL` in `reminderapp-ios/AppInfo.plist`.
 
 ### 6. Deploy to k3s by hand
@@ -145,6 +167,8 @@ docker push REGISTRY/reminder-api:TAG
 kubectl apply -f ../deploy/k8s/namespace.yaml
 kubectl -n reminder-app create secret generic reminder-api-env --from-env-file=.env
 kubectl -n reminder-app create secret generic searxng-env --from-literal=SEARXNG_SECRET="$(openssl rand -hex 32)"
+# in-cluster database: see the comments in deploy/k8s/kustomization.yaml for postgres-env,
+# the db-schema ConfigMap, and the DB_* values reminder-api-env needs
 kubectl apply -k ../deploy/k8s
 
 # download the model into the Ollama volume (one time, ~5 GB)

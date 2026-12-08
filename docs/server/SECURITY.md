@@ -95,4 +95,6 @@ Starting point: the original `User` module (commit `ef97e70`).
 - [ ] Only reachable through Cloudflare Tunnel; `CLIENT_IP_HEADER=CF-Connecting-IP`
 - [ ] Cloudflare WAF rate-limit rule on `/auth/*` (e.g. 20/min/IP) as an extra layer
 - [ ] Supabase: enable point-in-time recovery or daily backups; turn on database SSL enforcement
+- [ ] In-cluster Postgres: check the `db-backup` CronJob succeeds (`kubectl -n reminder-app get jobs`), copy backups off the node (NAS), and test a restore once
+- [ ] In-cluster Postgres has no Ingress/NodePort and only the API, `db-init` and `db-backup` pods may connect (NetworkPolicy `postgres`); the API logs in as `reminder_api`, never as the superuser
 - [ ] Rotate `JWT_SECRET`, `CODE_PEPPER`, `SEARXNG_SECRET`, DB password and API keys if any of them ever lands in git, chat or logs

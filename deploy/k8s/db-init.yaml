@@ -1,0 +1,97 @@
+# Runs User/db/schema.sql against the in-cluster Postgres and sets the reminder_api
+# password, so nobody has to open a SQL console. Safe to re-run (the schema is idempotent).
+#
+# The schema itself goes in ConfigMap "db-schema", which the packager renders from
+# User/db/schema.sql (so there's one copy of the schema). Deploying by hand instead:
+#   kubectl -n reminder-app create configmap db-schema --from-file=schema.sql=User/db/schema.sql \
+#     --dry-run=client -o yaml | kubectl apply -f -
+# The packager also renames the Job (db-init-<hash>) whenever the schema or password
+# changes, because a finished Job can't be re-run in place.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: db-init
+  namespace: reminder-app
+  labels:
+    app: db-init
+spec:
+  backoffLimit: 10
+  ttlSecondsAfterFinished: 86400
+  template:
+    metadata:
+      labels:
+        app: db-init
+    spec:
+      restartPolicy: OnFailure
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 70
+        runAsGroup: 70
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: psql
+          image: postgres:17-alpine
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: PGHOST
+              value: postgres
+            - name: PGDATABASE
+              value: reminder
+            - name: PGUSER
+              value: postgres
+            - name: PGOPTIONS
+              value: "-c client_min_messages=warning"
+            - name: PGPASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: postgres-env
+                  key: POSTGRES_PASSWORD
+            - name: APP_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: postgres-env
+                  key: PG_APP_PASSWORD
+          command: ["/bin/sh", "-ec"]
+          args:
+            - |
+              until pg_isready -q; do echo "waiting for postgres"; sleep 3; done
+              # schema.sql was written for Supabase and revokes from its anon/authenticated
+              # roles. Plain Postgres doesn't have them, so create them (no login, no rights).
+              psql -v ON_ERROR_STOP=1 -q <<'SQL'
+              do $$ begin
+                if not exists (select 1 from pg_roles where rolname = 'anon') then create role anon nologin; end if;
+                if not exists (select 1 from pg_roles where rolname = 'authenticated') then create role authenticated nologin; end if;
+              end $$;
+              SQL
+              psql -v ON_ERROR_STOP=1 -q -f /schema/schema.sql
+              psql -v ON_ERROR_STOP=1 -q -v app_pw="$APP_PASSWORD" <<'SQL'
+              alter role reminder_api with login password :'app_pw';
+              SQL
+              echo "schema applied; reminder_api can log in"
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              memory: 128Mi
+          volumeMounts:
+            - name: schema
+              mountPath: /schema
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: schema
+          configMap:
+            name: db-schema
+        - name: tmp
+          emptyDir:
+            sizeLimit: 16Mi

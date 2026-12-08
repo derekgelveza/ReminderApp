@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
-Packages the Reminder API stack (API + Ollama on the GPU + SearXNG) for the k3s cluster
-at a hostname of your choice, e.g.:
+Packages the Reminder API stack (API + Postgres + Ollama on the GPU + SearXNG) for the k3s
+cluster at a hostname of your choice, e.g.:
 
     python deploy/package.py --host reminder.howellsas.com --image ghcr.io/chevvyy/reminder-api --push
 
@@ -13,14 +13,24 @@ What it does, in order:
   3. Renders deploy/dist/reminder-app.yaml: every manifest with your hostname, image tag
      and model filled in. Import it in Rancher (Import YAML) or `kubectl apply -f` it.
   4. Renders deploy/dist/reminder-secrets.yaml from User/.env. Missing random secrets
-     (JWT_SECRET, CODE_PEPPER, SEARXNG_SECRET) are generated and saved into User/.env.
+     (JWT_SECRET, CODE_PEPPER, SEARXNG_SECRET, and for the in-cluster database
+     PG_SUPERUSER_PASSWORD and PG_APP_PASSWORD) are generated and saved into User/.env.
      deploy/dist/ and User/.env are git-ignored: never commit them.
+
+Database (--db):
+  cluster  (default) Postgres runs in the cluster. The schema is applied automatically by
+           a Job, and a nightly CronJob backs it up. With --mirror-supabase, that CronJob
+           also copies the data into the Supabase database in DB_URL/DB_USERNAME/DB_PASSWORD,
+           keeping Supabase as a ready secondary.
+  supabase The API uses Supabase directly (DB_URL/DB_USERNAME/DB_PASSWORD), as before.
+           Use this to fail over to the secondary if the cluster database is unavailable.
   5. With --apply and a working kubectl: applies everything and waits for the rollout.
 
 Only the Python 3 standard library is needed. Docker is needed unless --no-build.
 """
 import argparse
 import base64
+import hashlib
 import json
 import os
 import re
@@ -40,9 +50,16 @@ K8S = ROOT / "deploy" / "k8s"
 DIST = ROOT / "deploy" / "dist"
 USER_DIR = ROOT / "User"
 ORDER = ["namespace.yaml", "configmap.yaml", "networkpolicy.yaml", "ollama.yaml", "ollama-pull.yaml",
-         "searxng.yaml", "deployment.yaml", "service.yaml", "ingress.yaml"]
-REQUIRED = ["DB_URL", "DB_USERNAME", "DB_PASSWORD", "MAIL_USERNAME", "MAIL_PASSWORD"]
+         "searxng.yaml", "postgres.yaml", "db-init.yaml", "db-backup.yaml", "deployment.yaml", "service.yaml",
+         "ingress.yaml"]
+CLUSTER_DB_FILES = {"postgres.yaml", "db-init.yaml", "db-backup.yaml"}
+SUPABASE_KEYS = ["DB_URL", "DB_USERNAME", "DB_PASSWORD"]
+MAIL_KEYS = ["MAIL_USERNAME", "MAIL_PASSWORD"]
 GENERATED = {"JWT_SECRET": 48, "CODE_PEPPER": 48}
+CLUSTER_GENERATED = ["PG_SUPERUSER_PASSWORD", "PG_APP_PASSWORD"]
+CLUSTER_DB_URL = "jdbc:postgresql://postgres:5432/reminder"
+JDBC_RE = re.compile(r"^jdbc:postgresql://([^/:?]+)(?::(\d+))?/([^?]+)")
+SCHEMA = USER_DIR / "db" / "schema.sql"
 HOST_RE = re.compile(r"^(?=.{4,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$")
 IMAGE_RE = re.compile(r"^[a-z0-9]+([._/-][a-z0-9]+)*(:[0-9]+)?(/[a-z0-9]+([._-][a-z0-9]+)*)*$")
 MODEL_RE = re.compile(r"^[a-zA-Z0-9._-]+(:[a-zA-Z0-9._-]+)?$")
@@ -175,10 +192,20 @@ def build(image, tag, push, tar):
 
 # ---------------------------------------------------------------- 3. manifests
 
-def render(host, ref, model, pull_secret, runtimeclass):
+def schema_configmap():
+    body = SCHEMA.read_text(encoding="utf-8").replace("\t", "    ")
+    lines = ["apiVersion: v1", "kind: ConfigMap", "metadata:", "  name: db-schema", "  namespace: reminder-app",
+             "data:", "  schema.sql: |"]
+    lines += [("    " + line) if line.strip() else "" for line in body.splitlines()]
+    return "# ---- db-schema (rendered from User/db/schema.sql)\n" + "\n".join(lines)
+
+
+def render(host, ref, model, pull_secret, runtimeclass, db, init_hash):
     docs = []
     model_slug = re.sub(r"[^a-z0-9]+", "-", model.lower()).strip("-")[:40]
     for name in ORDER:
+        if db != "cluster" and name in CLUSTER_DB_FILES:
+            continue
         text = (K8S / name).read_text(encoding="utf-8")
         text = text.replace("REGISTRY/reminder-api:TAG", ref)
         text = text.replace("api.example.com", host)
@@ -188,6 +215,9 @@ def render(host, ref, model, pull_secret, runtimeclass):
             text = text.replace("name: ollama-pull-model", f"name: ollama-pull-{model_slug}")
             text = text.replace('{\\"model\\":\\"qwen3:8b\\",\\"stream\\":false}',
                                 '{\\"model\\":\\"' + model + '\\",\\"stream\\":false}')
+        if name == "db-init.yaml":
+            text = text.replace("  name: db-init\n  namespace", f"  name: db-init-{init_hash}\n  namespace", 1)
+            docs.append(schema_configmap())
         if name == "deployment.yaml" and pull_secret:
             text = text.replace("      automountServiceAccountToken: false",
                                 f"      automountServiceAccountToken: false\n      imagePullSecrets:\n        - name: {pull_secret}", 1)
@@ -214,45 +244,86 @@ def read_env(path):
     return values, lines
 
 
-def ensure_env(path):
+def set_env_line(lines, key, val):
+    for i, line in enumerate(lines):
+        if re.match(rf"^\s*{key}\s*=", line):
+            lines[i] = f"{key}={val}"
+            return
+    lines.append(f"{key}={val}")
+
+
+def ensure_env(path, db, mirror):
     if not path.exists():
         example = USER_DIR / ".env.example"
         shutil.copyfile(example, path)
         say(f"Created {rel(path)} from .env.example")
     values, lines = read_env(path)
     added = []
-    for key, size in {**GENERATED, "SEARXNG_SECRET": 32}.items():
+    wanted = {**GENERATED, "SEARXNG_SECRET": 32}
+    if db == "cluster":
+        wanted.update({k: 32 for k in CLUSTER_GENERATED})
+    for key, size in wanted.items():
         if values.get(key):
             continue
-        val = base64.b64encode(secrets.token_bytes(size)).decode() if key != "SEARXNG_SECRET" else secrets.token_hex(size)
+        # Hex for the database passwords and SearXNG: no characters that need quoting anywhere.
+        hexed = key == "SEARXNG_SECRET" or key in CLUSTER_GENERATED
+        val = secrets.token_hex(size) if hexed else base64.b64encode(secrets.token_bytes(size)).decode()
         values[key] = val
-        replaced = False
-        for i, line in enumerate(lines):
-            if re.match(rf"^\s*{key}\s*=", line):
-                lines[i] = f"{key}={val}"
-                replaced = True
-        if not replaced:
-            lines.append(f"{key}={val}")
+        set_env_line(lines, key, val)
         added.append(key)
     if added:
         path.write_text("\n".join(lines) + "\n", encoding="utf-8")
         say(f"Generated {', '.join(added)} into {rel(path)} (keep this file private)")
-    missing = [k for k in REQUIRED if not values.get(k)]
+    required = list(MAIL_KEYS)
+    if db == "supabase" or mirror:
+        required += SUPABASE_KEYS
+    missing = [k for k in required if not values.get(k)]
     if missing:
         fail(f"fill in {', '.join(missing)} in {rel(path)} (see docs/server/README.md), then run again")
+    if (db == "supabase" or mirror) and ("REGION" in values["DB_URL"] or "PROJECT_REF" in values["DB_USERNAME"]):
+        fail(f"DB_URL/DB_USERNAME in {rel(path)} still have the .env.example placeholders; use your Supabase values")
     return values
+
+
+def init_hash(values, db):
+    """Names the schema Job after the schema and password, so a change makes a fresh Job."""
+    if db != "cluster":
+        return ""
+    digest = hashlib.sha256(SCHEMA.read_bytes() + values["PG_APP_PASSWORD"].encode()).hexdigest()
+    return digest[:10]
 
 
 def yaml_str(value):
     return json.dumps(value)  # a JSON string is a valid double-quoted YAML scalar
 
 
-def render_secrets(values):
-    searx = values.pop("SEARXNG_SECRET")
-    api_env = {k: v for k, v in values.items() if v != ""}  # blanks would override the ConfigMap
-    body = ["apiVersion: v1", "kind: Secret", "metadata:", "  name: reminder-api-env", "  namespace: reminder-app",
+def secret_doc(name, data):
+    body = ["apiVersion: v1", "kind: Secret", "metadata:", f"  name: {name}", "  namespace: reminder-app",
             "type: Opaque", "stringData:"]
-    body += [f"  {k}: {yaml_str(v)}" for k, v in sorted(api_env.items())]
+    return body + [f"  {k}: {yaml_str(v)}" for k, v in sorted(data.items())]
+
+
+def render_secrets(values, db, mirror):
+    values = dict(values)
+    searx = values.pop("SEARXNG_SECRET")
+    supabase = {k: values.get(k, "") for k in SUPABASE_KEYS}
+    pg_super = values.pop("PG_SUPERUSER_PASSWORD", "")
+    pg_app = values.pop("PG_APP_PASSWORD", "")
+    if db == "cluster":
+        # The API talks to the in-cluster Postgres; the Supabase values stay in User/.env
+        # (and in postgres-env when mirroring), ready for --db supabase.
+        values.update({"DB_URL": CLUSTER_DB_URL, "DB_USERNAME": "reminder_api", "DB_PASSWORD": pg_app})
+    api_env = {k: v for k, v in values.items() if v != ""}  # blanks would override the ConfigMap
+    body = secret_doc("reminder-api-env", api_env)
+    if db == "cluster":
+        pg = {"POSTGRES_PASSWORD": pg_super, "PG_APP_PASSWORD": pg_app}
+        if mirror:
+            m = JDBC_RE.match(supabase["DB_URL"])
+            if not m:
+                fail("DB_URL must look like jdbc:postgresql://host:5432/postgres?sslmode=require to mirror to Supabase")
+            pg.update({"MIRROR_HOST": m.group(1), "MIRROR_PORT": m.group(2) or "5432", "MIRROR_DB": m.group(3),
+                       "MIRROR_USER": supabase["DB_USERNAME"], "MIRROR_PASSWORD": supabase["DB_PASSWORD"]})
+        body += ["---"] + secret_doc("postgres-env", pg)
     body += ["---", "apiVersion: v1", "kind: Secret", "metadata:", "  name: searxng-env", "  namespace: reminder-app",
              "type: Opaque", "stringData:", f"  SEARXNG_SECRET: {yaml_str(searx)}"]
     out = DIST / "reminder-secrets.yaml"
@@ -268,12 +339,16 @@ def render_secrets(values):
 
 # ---------------------------------------------------------------- 5. apply
 
-def apply(app_yaml, secrets_yaml):
+def apply(app_yaml, secrets_yaml, db, job_hash):
     if not have("kubectl"):
         fail("--apply needs kubectl; otherwise import the two files in Rancher (secrets first)")
     run(["kubectl", "apply", "-f", str(K8S / "namespace.yaml")])
     run(["kubectl", "apply", "-f", str(secrets_yaml)])
     run(["kubectl", "apply", "-f", str(app_yaml)])
+    if db == "cluster":
+        run(["kubectl", "-n", "reminder-app", "rollout", "status", "statefulset/postgres", "--timeout=300s"], check=False)
+        run(["kubectl", "-n", "reminder-app", "wait", "--for=condition=complete", f"job/db-init-{job_hash}",
+             "--timeout=300s"], check=False)
     for deploy in ("ollama", "searxng", "reminder-api"):
         run(["kubectl", "-n", "reminder-app", "rollout", "status", f"deploy/{deploy}", "--timeout=300s"], check=False)
 
@@ -289,6 +364,10 @@ def main():
     mode.add_argument("--no-build", action="store_true", help="use an existing image:tag")
     ap.add_argument("--model", default="qwen3:8b", help="Ollama model to pull and use")
     ap.add_argument("--env", default=str(USER_DIR / ".env"), help="env file with secrets (default User/.env)")
+    ap.add_argument("--db", choices=["cluster", "supabase"], default="cluster",
+                    help="primary database: in-cluster Postgres (default) or Supabase")
+    ap.add_argument("--mirror-supabase", action="store_true",
+                    help="with --db cluster: copy the data to Supabase nightly (secondary)")
     ap.add_argument("--pull-secret", help="imagePullSecret name, if the registry is private")
     ap.add_argument("--with-runtimeclass", action="store_true", help="also create the nvidia RuntimeClass")
     ap.add_argument("--apply", action="store_true", help="kubectl apply everything and wait for rollout")
@@ -317,15 +396,27 @@ def main():
         else:
             say("docker not found: skipping build; the manifests point at " + ref)
 
-    app_yaml = render(host, ref, args.model, args.pull_secret, args.with_runtimeclass)
-    secrets_yaml = render_secrets(ensure_env(Path(args.env)))
+    if args.mirror_supabase and args.db != "cluster":
+        fail("--mirror-supabase only applies with --db cluster")
+    say(f"Database: {'in-cluster Postgres' if args.db == 'cluster' else 'Supabase'}"
+        + (" (nightly copy to Supabase)" if args.mirror_supabase else ""))
+    values = ensure_env(Path(args.env), args.db, args.mirror_supabase)
+    job_hash = init_hash(values, args.db)
+    app_yaml = render(host, ref, args.model, args.pull_secret, args.with_runtimeclass, args.db, job_hash)
+    secrets_yaml = render_secrets(values, args.db, args.mirror_supabase)
 
     if args.apply:
-        apply(app_yaml, secrets_yaml)
+        apply(app_yaml, secrets_yaml, args.db, job_hash)
 
+    if args.db == "cluster":
+        db_step = ("Database: nothing to do; the db-init Job applies the schema. Backups run nightly to the\n"
+                   "               postgres-backups volume" + (" and are copied to Supabase." if args.mirror_supabase
+                                                               else "."))
+    else:
+        db_step = "Supabase: run User/db/schema.sql (safe to re-run), set the reminder_api password."
     print(f"""
 Next steps for https://{host}
-  1. Supabase: run User/db/schema.sql (safe to re-run), set the reminder_api password.
+  1. {db_step}
   2. Cluster:  import deploy/dist/reminder-secrets.yaml, then deploy/dist/reminder-app.yaml
                (Rancher › Import YAML, or re-run with --apply). The GPU node needs the label
                gpu=nvidia and the NVIDIA device plugin (docs/server/README.md).

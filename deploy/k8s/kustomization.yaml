@@ -7,9 +7,18 @@ resources:
   - ollama.yaml
   - ollama-pull.yaml
   - searxng.yaml
+  - postgres.yaml
+  - db-init.yaml
+  - db-backup.yaml
   - deployment.yaml
   - service.yaml
   - ingress.yaml
-# Secrets are created by hand from local files (never committed):
+# Easiest: python deploy/package.py renders all of this plus the secrets and the
+# db-schema ConfigMap. By hand, secrets are created from local files (never committed):
+#   kubectl -n reminder-app create secret generic postgres-env \
+#     --from-literal=POSTGRES_PASSWORD="$(openssl rand -hex 32)" --from-literal=PG_APP_PASSWORD="$(openssl rand -hex 32)"
+#   kubectl -n reminder-app create configmap db-schema --from-file=schema.sql=User/db/schema.sql
+#   (reminder-api-env then needs DB_URL=jdbc:postgresql://postgres:5432/reminder,
+#    DB_USERNAME=reminder_api and DB_PASSWORD=<the PG_APP_PASSWORD value>)
 #   kubectl -n reminder-app create secret generic reminder-api-env --from-env-file=User/.env
 #   kubectl -n reminder-app create secret generic searxng-env --from-literal=SEARXNG_SECRET="$(openssl rand -hex 32)"

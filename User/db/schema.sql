@@ -2,7 +2,9 @@
 -- Heads Up / ReminderApp API schema for Supabase Postgres
 --
 -- Run in the Supabase SQL editor (as the default "postgres" user), then set the
--- reminder_api password separately (see the bottom of this file). Safe to re-run:
+-- reminder_api password separately (see the bottom of this file). On the in-cluster
+-- Postgres the db-init Job (deploy/k8s/db-init.yaml) runs this file and sets the
+-- password automatically. Safe to re-run:
 -- an existing v1 database is upgraded in place (new tables, added columns).
 --
 -- Security model:
