@@ -62,15 +62,7 @@ struct SettingsView: View {
                                     .tint(AppPalette.blue)
 
                                 Divider()
-                                Text("Account")
-                                    .font(.headline)
-                                    .foregroundStyle(AppPalette.ink)
-                                Text("Sign in and sync are coming soon. Your reminders are saved on this device for now.")
-                                    .font(.subheadline)
-                                    .foregroundStyle(AppPalette.muted)
-                                Label("Login coming soon", systemImage: "person.crop.circle")
-                                    .font(.subheadline.weight(.semibold))
-                                    .foregroundStyle(AppPalette.blue)
+                                AccountSectionView()
                             }
                             .foregroundStyle(AppPalette.ink)
                         }

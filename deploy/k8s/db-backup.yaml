@@ -1,0 +1,110 @@
+# Nightly backup of the in-cluster Postgres, plus an optional copy to Supabase.
+#
+#  1. pg_dump (custom format) to the "postgres-backups" volume, keeping the last 14 days.
+#     Restore with: pg_restore --clean --if-exists -d reminder <file>
+#  2. If MIRROR_HOST is set in Secret postgres-env, the app data is copied into the
+#     Supabase database as well, so Supabase is a ready-to-use secondary: if the cluster
+#     is down, re-run the packager with --db supabase and the API runs from Supabase with
+#     at most a day of data missing. The copy connects as reminder_api (data rights only),
+#     replaces the Supabase rows in one transaction, and never touches the schema.
+#     Supabase must already have User/db/schema.sql applied (docs/server/README.md).
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: postgres-backups
+  namespace: reminder-app
+spec:
+  accessModes: ["ReadWriteOnce"]
+  resources:
+    requests:
+      storage: 20Gi
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: db-backup
+  namespace: reminder-app
+spec:
+  schedule: "17 3 * * *"
+  timeZone: "America/Denver"
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 2
+      template:
+        metadata:
+          labels:
+            app: db-backup
+        spec:
+          restartPolicy: OnFailure
+          automountServiceAccountToken: false
+          enableServiceLinks: false
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 70
+            runAsGroup: 70
+            fsGroup: 70
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+            - name: backup
+              image: postgres:17-alpine
+              imagePullPolicy: IfNotPresent
+              envFrom:
+                - secretRef:
+                    name: postgres-env
+              command: ["/bin/sh", "-ec"]
+              args:
+                - |
+                  stamp=$(date +%Y%m%d-%H%M)
+                  PGPASSWORD="$POSTGRES_PASSWORD" pg_dump -h postgres -U postgres -d reminder -Fc \
+                    -f "/backups/reminder-$stamp.dump.part"
+                  mv "/backups/reminder-$stamp.dump.part" "/backups/reminder-$stamp.dump"
+                  find /backups -name 'reminder-*.dump' -mtime +14 -delete
+                  echo "backup written: reminder-$stamp.dump"
+
+                  if [ -z "${MIRROR_HOST:-}" ]; then echo "no Supabase mirror configured"; exit 0; fi
+                  # Children before parents, so foreign keys never block the delete.
+                  {
+                    echo "begin;"
+                    for t in tutorial_reports tutorials ai_usage one_time_codes refresh_tokens tasks \
+                             user_categories users ai_guide_cache ai_global_usage; do
+                      echo "delete from app.$t;"
+                    done
+                    # --inserts: COPY isn't allowed on tables with row level security.
+                    # --enable-row-security: restore as reminder_api through its RLS policy.
+                    PGPASSWORD="$POSTGRES_PASSWORD" pg_dump -h postgres -U postgres -d reminder \
+                      --data-only --schema=app --inserts --rows-per-insert=200 --enable-row-security \
+                      --no-owner --no-privileges
+                    echo "commit;"
+                  } > /tmp/mirror.sql
+                  PGPASSWORD="$MIRROR_PASSWORD" PGSSLMODE="${MIRROR_SSLMODE:-require}" psql -v ON_ERROR_STOP=1 -q \
+                    -h "$MIRROR_HOST" -p "${MIRROR_PORT:-5432}" -U "$MIRROR_USER" -d "${MIRROR_DB:-postgres}" \
+                    -f /tmp/mirror.sql > /dev/null
+                  rm -f /tmp/mirror.sql
+                  echo "Supabase mirror updated"
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: ["ALL"]
+              resources:
+                requests:
+                  cpu: 50m
+                  memory: 64Mi
+                limits:
+                  memory: 512Mi
+              volumeMounts:
+                - name: backups
+                  mountPath: /backups
+                - name: tmp
+                  mountPath: /tmp
+          volumes:
+            - name: backups
+              persistentVolumeClaim:
+                claimName: postgres-backups
+            - name: tmp
+              emptyDir:
+                sizeLimit: 1Gi

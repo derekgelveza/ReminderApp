@@ -31,3 +31,26 @@ build/
 
 ### VS Code ###
 .vscode/
+
+### Secrets: never commit ###
+.env
+.env.*
+!.env.example
+secrets/
+*.secret.yaml
+*.secret.yml
+*.pem
+*.key
+*.p12
+*.jks
+*.mobileprovision
+application-local.properties
+application-prod.properties
+Secrets.xcconfig
+
+### Xcode per-user state ###
+xcuserdata/
+.DS_Store
+
+### Deploy packager output (contains secrets) ###
+deploy/dist/

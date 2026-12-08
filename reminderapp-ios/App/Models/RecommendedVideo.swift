@@ -9,6 +9,4 @@ struct RecommendedVideo: Identifiable, Hashable {
 
 enum VideoPlatform: String, Hashable {
     case youtube = "YouTube"
-    case tiktok = "TikTok"
-    case instagram = "Instagram"
 }

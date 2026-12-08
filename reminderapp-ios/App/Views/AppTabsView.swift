@@ -4,6 +4,7 @@ import SwiftData
 struct AppTabsView: View {
     @Environment(\.scenePhase) private var scenePhase
     @Query(sort: \TaskItem.dueDate) private var tasks: [TaskItem]
+    @Query private var customCategories: [UserCategory]
     private enum Tab: Hashable { case add, home, settings }
 
     @State private var selectedTab: Tab = .home
@@ -12,6 +13,11 @@ struct AppTabsView: View {
 
     private var widgetTasks: [WidgetTask] {
         tasks.filter { !$0.isComplete }.map { WidgetTask(id: $0.id, title: $0.title, dueDate: $0.dueDate, priority: $0.priority.rawValue) }
+    }
+
+    /// Changes whenever any synced field of any task or custom category changes.
+    private var syncSignature: [String] {
+        tasks.map { "\($0.id)|" + TaskSyncService.fingerprint($0) } + customCategories.map { "\($0.id)|\($0.name)" }
     }
 
     private var liveTaskSignatures: [String] {
@@ -43,6 +49,7 @@ struct AppTabsView: View {
             else { selectedAddDate = nil }
         }
         .onAppear {
+            TaskSyncService.shared.syncSoon(delay: 0.5)
             WidgetSnapshotWriter.update(widgetTasks)
             Task { await LiveReminderManager.shared.sync(tasks: tasks) }
         }
@@ -50,8 +57,12 @@ struct AppTabsView: View {
         .onChange(of: liveTaskSignatures) { _, _ in
             Task { await LiveReminderManager.shared.sync(tasks: tasks) }
         }
+        .onChange(of: syncSignature) { _, _ in TaskSyncService.shared.syncSoon() }
         .onChange(of: scenePhase) { _, phase in
-            if phase == .active { Task { await LiveReminderManager.shared.sync(tasks: tasks) } }
+            if phase == .active {
+                Task { await LiveReminderManager.shared.sync(tasks: tasks) }
+                TaskSyncService.shared.syncSoon(delay: 0.5)
+            }
         }
         .onReceive(NotificationCenter.default.publisher(for: .liveReminderChoiceChanged)) { _ in
             Task { await LiveReminderManager.shared.sync(tasks: tasks) }

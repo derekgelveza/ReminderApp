@@ -1,0 +1,19 @@
+# Non-secret settings. Secrets go in the reminder-api-env Secret (see README), never here.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: reminder-api-config
+  namespace: reminder-app
+data:
+  AI_BASE_URL: "http://ollama:11434"
+  AI_MODEL: "qwen3:8b"
+  AI_DISABLE_THINKING: "true"
+  AI_CONTEXT_LENGTH: "8192"
+  AI_MAX_CONCURRENT: "1"
+  AI_PER_USER_DAILY_LIMIT: "20"
+  AI_GLOBAL_DAILY_LIMIT: "500"
+  SEARCH_BASE_URL: "http://searxng:8080"
+  WEB_FETCH_ENABLED: "true"
+  # Requests arrive through Cloudflare Tunnel -> Traefik; trust Cloudflare's client-IP header.
+  CLIENT_IP_HEADER: "CF-Connecting-IP"
+  JAVA_TOOL_OPTIONS: "-XX:+ExitOnOutOfMemoryError"

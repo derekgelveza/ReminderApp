@@ -14,7 +14,8 @@ struct ReminderAppApp: App {
 
     init() {
         do {
-            modelContainer = try ModelContainer(for: TaskItem.self, UserCategory.self)
+            modelContainer = try ModelContainer(for: TaskItem.self, UserCategory.self, SavedTutorial.self)
+            TaskSyncService.shared.configure(container: modelContainer)
             NotificationManager.shared.configureDelegate()
             SeedDataService.seedIfNeeded(in: modelContainer.mainContext)
         } catch {

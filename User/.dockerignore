@@ -1,0 +1,12 @@
+target/
+.idea/
+.vscode/
+*.iml
+.env
+.env.*
+!.env.example
+secrets/
+*.secret.yaml
+*.pem
+*.key
+*.p12
