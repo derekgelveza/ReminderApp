@@ -25,7 +25,7 @@ Changes to existing files are small:
 
 ## Setup
 
-Set `APIBaseURL` in `AppInfo.plist` to the server's https address (e.g. `https://api.example.com`). It's empty in git, which means "no server": the app behaves exactly as before.
+`APIBaseURL` in `AppInfo.plist` is the server's https address. In git it is set to the live backend, `https://reminder.howellsas.com`, which is what the TestFlight build uses. For local testing point it at your own server; an empty value means "no server" and the app runs fully offline.
 
 ## How data flows
 

@@ -44,6 +44,19 @@ A job's result is dropped if the task was deleted or renamed while it ran. Jobs 
 
 `ModelKeepWarm` loads the model into GPU memory at startup and every 20 minutes (`keep_alive` 30 m). A new task's guide therefore starts generating immediately instead of first waiting ~10–30 s for the model to load from disk.
 
+## Shared GPU in production
+
+In production the API reaches Ollama through `gpu-gate` (`AI_BASE_URL=http://gpu-gate:11434/reminder`), because the same GPU also serves other homelab apps. The gate passes everything through unchanged except calls that load a model (`/api/chat`, `/api/generate`, embeddings and the OpenAI-compatible ones). While the GPU is assigned to another app, those calls get an immediate 503.
+
+What users see while the GPU is assigned elsewhere:
+
+- **Library hits still work.** Tutorials already in the library are returned instantly; no model call is made.
+- **New guides fall back.** The research step is skipped and the answer call fails, so the user gets the fallback guide. The fallback is never cached, so a real guide is generated the next time the tutorial is requested after the GPU is back.
+- **Keep-warm is skipped.** `ModelKeepWarm` calls fail quietly, so the first guide after the GPU comes back pays the model load time (~10–30 s).
+- **`GET /api/ai/status` still says `available: true`.** Reachability is checked with `/api/tags`, which the gate doesn't block. Known gap: the status endpoint can't yet tell the app that the GPU is in use elsewhere.
+
+With the GPU shared (no owner set), behavior is the same as talking to Ollama directly.
+
 ## Pipeline (`GuideService` → `LocalGuideGenerator`)
 
 | # | Step | On failure |

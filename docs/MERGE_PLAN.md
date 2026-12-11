@@ -1,5 +1,7 @@
 # Repository audit and merge plan (Dec 7, 2026)
 
+> **Done (Dec 8, 2026):** `integration` was merged into `main`, followed by PR #3 (iOS `APIBaseURL` → `https://reminder.howellsas.com`). `main` is now the branch to work from and the one production builds from.
+
 ## Branches on GitHub
 
 | Branch | Last commit | What it holds |

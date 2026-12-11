@@ -82,7 +82,8 @@ Starting point: the original `User` module (commit `ef97e70`).
 - **Search engines see queries.** Model search queries (derived from task titles) leave the cluster through SearXNG. Covered by the consent text; turn off with `SEARCH_ENABLED=false`.
 - **DNS rebinding window.** The page reader resolves DNS for its check, and Java resolves again on connect. The NetworkPolicy blocks private ranges at the packet level, and in-cluster services only listen on non-443 ports, so a rebind gains nothing. Keep the NetworkPolicy applied.
 - **SearXNG upstream blocking.** Search engines sometimes rate-limit or captcha SearXNG. The pipeline then continues without research (and videos fall back to a YouTube search link).
-- **Images use `:latest`.** Pin Ollama and SearXNG versions or digests once it works.
+- **Images use `:latest` in `deploy/k8s`.** Production pins Ollama, SearXNG and Postgres tags in its overlay; pin them here too.
+- **Known CVEs patched only at build time.** Production overrides Tomcat to 11.0.29 and the distroless base to `java21-debian13` because the versions in `main` have fixable CRITICAL CVEs. Move both into `User/pom.xml` and `User/Dockerfile` (see [README › Production deployment](README.md#production-deployment)).
 
 ## Ops checklist before going public
 
